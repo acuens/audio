@@ -214,6 +214,11 @@ static const char *const LIBM[] = {"acos",  "asin",  "atan",  "atan2",     "cos"
 static const char *const NEVER[] = {"wchar_t", "_GNU_SOURCE", "memory_order_relaxed", "__ATOMIC_RELAXED", "alloca", "gets", "strcpy", "strcat", "sprintf", "vsprintf",
                                     "strtok",  "atoi",        "atof",                 "system",           "popen",  "tmpnam", "setjmp", "longjmp"};
 
+/* words of C++: the newest clang refuses them as names under -Wc++-compat */
+static const char *const FOREIGN_WORD[] = {"this", "new", "delete", "class", "template", "typename", "private", "public", "protected", "operator", "and", "or", "not", "xor", "compl", "bitand", "bitor",
+                                           "try", "catch", "throw", "virtual", "friend", "using", "namespace", "explicit", "export", "mutable", "bool", "true", "false", "nullptr", "constexpr", "noexcept",
+                                           "decltype", "concept", "requires", "static_assert", "thread_local", "alignas", "alignof", "typeid", "typeof", "asm", "char16_t", "char32_t", "char8_t"};
+
 /* what each file may include; everything else is a decision, and is made here */
 static const struct {
     const char *file, *allowed;
@@ -237,6 +242,7 @@ static void check_c(const char *name, const char *s) {
     size_t i, k;
     about = name;
     for (i = 0; i < COUNT(NEVER); i++) ok(!find_word(bare, NEVER[i]) || starts(name, "test/"), "uses %s", NEVER[i]);
+    for (i = 0; i < COUNT(FOREIGN_WORD); i++) ok(!find_word(bare, FOREIGN_WORD[i]), "has the name %s, a word of C++", FOREIGN_WORD[i]);
     for (i = 0; i < COUNT(LIBM); i++) {
         for (k = 0; k < 3; k++) { /* sin sinf sinl */
             snprintf(word, sizeof word, "%s%s", LIBM[i], k == 0 ? "" : k == 1 ? "f" : "l");
@@ -954,6 +960,7 @@ static void check_rules(void) {
                 {check_c, "src/aaud_dsp.c", "x = aaud__sqrt(y); /* sqrt(2) */\n", "x = sqrt(y);\n"},
                 {check_c, "src/aaud_dsp.c", "s = \"wchar_t\";\n", "wchar_t c;\n"},
                 {check_c, "src/aaud_dsp.c", "#include \"aaud_internal.h\"\n", "#include <math.h>\n"},
+                {check_c, "src/aaud_dsp.c", "int newer; /* new */\n", "int new;\n"},
                 {check_c, "src/aaud_core.c", "#include <time.h>\n", "  #  include <curl/curl.h>\n"},
                 {check_c, "src/aaud_core.c", "__atomic_load_n(p, __ATOMIC_ACQUIRE);\n", "__atomic_load_n(p, __ATOMIC_RELAXED);\n"},
                 {check_c, "include/acuens_audio.h", "#include <stdint.h>\n", "#include <stdio.h>\n"},

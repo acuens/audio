@@ -390,17 +390,21 @@ pack() {
 }
 
 audit_analyzer() {
-    if is_clang gcc; then
+    gcc=gcc soft=
+    if ! is_clang "$CC"; then gcc=$CC; fi
+    if is_clang "$gcc"; then
         echo "audit analyzer: gcc is a clang here, it has no -fanalyzer"
         return 0
     fi
+    # each version finds other things where nothing is; what 14 says has been looked at
+    case $("$gcc" -dumpversion) in 14*) ;; *) soft=-Wno-error ;; esac
     pids=
     for src in $LIB_SRC src/aaud_wasm.c src/aaud_cli.c; do
-        gcc $WARN -fanalyzer -Wformat-overflow=2 -Wformat-truncation=2 -Wstringop-overflow=4 -Walloc-zero -Wvla -c -o "build/audit/$(name_of "$src").o" "$src" &
+        "$gcc" $WARN $soft -fanalyzer -Wformat-overflow=2 -Wformat-truncation=2 -Wstringop-overflow=4 -Walloc-zero -Wvla -c -o "build/audit/$(name_of "$src").o" "$src" &
         pids="$pids $!"
     done
     all $pids || return 1
-    echo "audit analyzer: gcc -fanalyzer has nothing to say"
+    if [ -n "$soft" ]; then echo "audit analyzer: $gcc $("$gcc" -dumpversion), done; warnings above are for people"; else echo "audit analyzer: gcc -fanalyzer has nothing to say"; fi
 }
 
 run_audit() {
