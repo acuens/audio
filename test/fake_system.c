@@ -309,6 +309,8 @@ static HRESULT WINAPI next_packet(object *o, UINT32 *n) {
     *n = v->in - v->out < v->period ? 0 : v->period;
     return 0;
 }
+static uint64_t lie;
+void fake_lie(uint64_t when) { SET(lie, when); }
 static HRESULT WINAPI capture_get(object *o, BYTE **p, UINT32 *n, DWORD *flags, UINT64 *pos, UINT64 *when) {
     object *c = o->owner;
     voice *v = &c->v;
@@ -320,7 +322,7 @@ static HRESULT WINAPI capture_get(object *o, BYTE **p, UINT32 *n, DWORD *flags, 
     *flags = v->broken ? 1 : 0;
     v->broken = 0;
     if (pos) *pos = v->out;
-    if (when) *when = (v->began + aaud__scale(v->place[v->out / v->period % PACKETS], 1000000000u, v->rate)) / 100;
+    if (when) *when = (v->began + aaud__scale(v->place[v->out / v->period % PACKETS], 1000000000u, v->rate)) / 100 + __atomic_exchange_n(&lie, 0, __ATOMIC_ACQ_REL);
     voice_take(v, c->room, *n);
     v->out -= *n; /* until it is given back */
     c->asked = *n;

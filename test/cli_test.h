@@ -339,9 +339,16 @@ static void test_words(void) {
         int n;
         for (n = 0; n < 7 && w[n]; n++) a[n] = w[n];
         if (!CHECK(run(a[0], a[1], a[2], a[3], a[4], a[5], a[6], (char *)0) == 2 && !said[0] && !strncmp(complained, "acuens-audio: ", 14))) printf("case %u: %s\n", (unsigned)i, a[0]);
-        a[n] = "--json";
+        for (; n > 1; n--) a[n] = a[n - 1];
+        a[1] = "--json";
         if (!CHECK(run(a[0], a[1], a[2], a[3], a[4], a[5], a[6], (char *)0) == 2 && json("false") && is("code", "-1"))) printf("case %u: %s: %s\n", (unsigned)i, a[0], said);
     }
+    /* --json is an option like the others: once, not after --, not where another one wants its value */
+    CHECK(run("tone", "--bogus", "--json", (char *)0) == 2 && json("false") && run("tone", "--freq", "x", "--json", (char *)0) == 2 && json("false"));
+    CHECK(run("--json", "--version", "--json", (char *)0) == 2 && json("false") && run("--json", "devices", "--backend", "null", "--json", (char *)0) == 2 && json("false"));
+    CHECK(run("devices", "--json", "--json", (char *)0) == 2 && json("false") && run("--json", "--json", (char *)0) == 2 && json("false"));
+    CHECK(run("tone", "--freq", "--json", (char *)0) == 2 && !said[0] && complained[0] && run("tone", "--out", "--json", "--duration", "0", (char *)0) == 2 && !said[0] && complained[0]);
+    CHECK(run("--version", "--", "--json", (char *)0) == 2 && !said[0] && complained[0]);
     CHECK(run("--version", (char *)0) == 0 && !strcmp(said, "acuens-audio " AAUD_VERSION "\n") && !complained[0]);
     CHECK(run("--version", "--json", (char *)0) == 0 && json("true") && run("--json", "--version", (char *)0) == 0 && json("true"));
     CHECK(run("--help", (char *)0) == 0 && strstr(said, "\n  devices ") && strstr(said, "\n  play ") && strstr(said, "\n  record ") && strstr(said, "\n  tone "));
@@ -417,12 +424,12 @@ static void test_conversions(void) {
     CHECK(!aaud_wav_encode(raw, 44100, 2, AAUD_FMT_S16, N, &bytes, &len));
     save(from, bytes, len);
     for (i = 0; i < 5; i++) { /* to a wider format and back: the same file */
-        CHECK(run("convert", from, to, "--format", FMT[i], "--json", (char *)0) == 0 && json("true") && is("frames", "20000") && num("input_frames") == N && is("truncated", "false"));
+        CHECK(run("convert", from, to, "--format", FMT[i], "--json", (char *)0) == 0 && json("true") && is("frames", "20000") && num("input_frames") == N && is("truncated", "false") && !strstr(said, "quality"));
         CHECK(run("convert", to, back, "--format", "s16", (char *)0) == 0 && same_sound(back, bytes, len) == (i != 4));
     }
     aaud_convert(raw, AAUD_FMT_S16, x, AAUD_FMT_F32, 2 * N, 0);
     for (i = 0; i < 3; i++) {
-        CHECK(run("convert", from, to, "--rate", "48000", "--format", "f32", "--quality", QUALITY[i], "--json", (char *)0) == 0 && json("true"));
+        CHECK(run("convert", from, to, "--rate", "48000", "--format", "f32", "--quality", QUALITY[i], "--json", (char *)0) == 0 && json("true") && strstr(said, QUALITY[i]));
         CHECK(!aaud_resampler_create(44100, 48000, 2, i, &rs) && !aaud_resampler_process(rs, x, N, want, 2 * N, &first) && !aaud_resampler_flush(rs, want + 2 * first, 2 * N - first, &rest));
         aaud_resampler_destroy(rs);
         got = wav(to, &w);
@@ -502,7 +509,7 @@ static void test_file_names(void) {
         if (NAME[i][0] == 'l') CHECK(strstr(said, "line\\u000aend\\u0001.wav") != 0);
         remove(path);
     }
-    CHECK(run("inspect", "--", "--json", (char *)0) == 1);
+    CHECK(run("inspect", "--", "--json", (char *)0) == 1 && !said[0] && strstr(complained, ": --json"));
 }
 
 static void test_recordings(void) {

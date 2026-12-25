@@ -25,8 +25,8 @@ and records on a virtual card, faster than real time: good for testing everythin
 
 ## Options
 
-`--json` may stand anywhere, also first. An option is given once; after `--` everything is a file name. Numbers are
-decimal and in range, or the exit status is 2.
+`--json` may stand anywhere among them, also first. An option is given once; after `--` everything is a file name.
+Numbers are decimal and in range, or the exit status is 2.
 
 | Command | Options (default; allowed) |
 |---|---|

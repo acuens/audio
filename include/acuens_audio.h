@@ -207,7 +207,7 @@ void aaud_resampler_reset(aaud_resampler *rs);
 void aaud_resampler_destroy(aaud_resampler *rs);
 /* an output of this many frames is enough for in_frames more input, in any state; and for a flush */
 size_t aaud_resampler_max_out(const aaud_resampler *rs, size_t in_frames);
-/* Takes all of the input, or, with AAUD_ERR_OVERFLOW, nothing. NaN and infinities count as 0. No overlap. */
+/* Takes all of the input, or, with AAUD_ERR_OVERFLOW, nothing. NaN counts as 0, an infinity as 1.0. No overlap. */
 int aaud_resampler_process(aaud_resampler *rs, const float *in, size_t in_frames, float *out, size_t out_cap, size_t *out_frames);
 /* What is still to come; then the resampler is as new. */
 int aaud_resampler_flush(aaud_resampler *rs, float *out, size_t out_cap, size_t *out_frames);

@@ -52,7 +52,7 @@ typedef struct run {
 } run;
 
 static void add(text *t, const char *s, size_t n) {
-    if (t->cap - t->n < n + 1) {
+    if (!t->p || t->cap - t->n < n + 1) {
         size_t cap = (t->cap + n + 256) * 2;
         char *p = (char *)realloc(t->p, cap);
         if (!p) {
@@ -260,11 +260,29 @@ static int number(const char *s, int whole, double min, double max, double *to) 
     return !*end && *to >= min && *to <= max;
 }
 
-/* NULL, or what is wrong; *culprit is the argument */
-static const char *parse(int argc, char **argv, int command, int want, args *a, const char **culprit) {
-    uint32_t seen = 0;
+/* its place in OPTIONS, OPTION_COUNT when the command has none of that name */
+static size_t option_of(int command, const char *name) {
+    size_t k;
+    for (k = 0; k < OPTION_COUNT; k++)
+        if ((OPTIONS[k].commands & command) && !strcmp(OPTIONS[k].name, name)) break;
+    return k;
+}
+
+/* --json among the options: not as the value of another one, not after --. Before parse, whose complaints need it. */
+static int wants_json(int argc, char **argv, int command) {
+    int i;
+    for (i = 2; i < argc && strcmp(argv[i], "--") != 0; i++) {
+        size_t at = option_of(command, argv[i]);
+        if (!strcmp(argv[i], "--json")) return 1;
+        i += at < OPTION_COUNT && OPTIONS[at].kind != 'f';
+    }
+    return 0;
+}
+
+/* NULL, or what is wrong; *culprit is the argument. seen: bit k for OPTIONS[k] */
+static const char *parse(int argc, char **argv, int command, int want, uint32_t seen, args *a, const char **culprit) {
     int i, plain = 0;
-    size_t k, at;
+    size_t at;
     for (i = 2; i < argc; i++) {
         char *to = (char *)a;
         *culprit = argv[i];
@@ -278,8 +296,7 @@ static const char *parse(int argc, char **argv, int command, int want, args *a, 
             plain = 1; /* what follows is a file, also when it is called -x */
             continue;
         }
-        for (k = 0, at = OPTION_COUNT; k < OPTION_COUNT; k++)
-            if ((OPTIONS[k].commands & command) && !strcmp(OPTIONS[k].name, argv[i])) at = k;
+        at = option_of(command, argv[i]);
         if (at == OPTION_COUNT) return "not an option of this command";
         if (seen >> at & 1) return "given twice";
         seen |= 1u << at;
@@ -782,7 +799,7 @@ static int run_convert(run *r, const args *a) {
         key_string(r, "file", a->file[1]);
         key_count(r, "input_frames", m.in.w.avail_frames);
         key_bool(r, "truncated", m.in.w.truncated);
-        if (m.rs) key_string(r, "quality", QUALITY[quality]);
+        if (rate != m.in.w.rate) key_string(r, "quality", QUALITY[quality]);
         key_sound(r, fmt, rate, ch, m.out.frames);
     } else {
         addf(&r->out, "%.3f s, %u Hz, %u ch, %s\n", (double)m.out.frames / rate, (unsigned)rate, (unsigned)ch, FORMAT[fmt]);
@@ -935,7 +952,7 @@ static int run_all(int argc, char **argv) {
     run r;
     args a;
     const char *bad, *culprit = 0;
-    int i;
+    int lead = argc > 1 && !strcmp(argv[1], "--json"); /* it may also come first */
     size_t k;
     memset(&r, 0, sizeof r);
     memset(&a, 0, sizeof a);
@@ -944,23 +961,22 @@ static int run_all(int argc, char **argv) {
 #endif
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
-    for (i = 1; i < argc; i++) r.json |= !strcmp(argv[i], "--json");
-    if (argc > 1 && r.json && !strcmp(argv[1], "--json")) { /* it may also come first */
-        argv++;
-        argc--;
-    }
+    argv += lead;
+    argc -= lead;
+    r.json = lead;
     if (argc < 2) return fail(&r, 2, AAUD_ERR_ARG, "what is to be done? See --help", 0);
+    for (k = 0; k < sizeof COMMANDS / sizeof *COMMANDS; k++)
+        if (!strcmp(argv[1], COMMANDS[k].name)) break;
+    r.json |= wants_json(argc, argv, k < sizeof COMMANDS / sizeof *COMMANDS ? COMMANDS[k].command : 0);
     if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--selftest")) {
         r.command = argv[1] + 2;
-        if (argc > 3 || (argc == 3 && strcmp(argv[2], "--json") != 0)) return fail(&r, 2, AAUD_ERR_ARG, "one argument too many", argv[argc - 1]);
+        if (argc > 3 - lead || (argc == 3 && strcmp(argv[2], "--json") != 0)) return fail(&r, 2, AAUD_ERR_ARG, "one argument too many", argv[argc - 1]);
         if (argv[1][2] == 's') return run_selftest(&r);
         if (r.json) key_bool(&r, "ok", 1);
         else if (argv[1][2] == 'h') adds(&r.out, HELP);
         else addf(&r.out, "acuens-audio %s\n", aaud_version());
         return print(&r, 0);
     }
-    for (k = 0; k < sizeof COMMANDS / sizeof *COMMANDS; k++)
-        if (!strcmp(argv[1], COMMANDS[k].name)) break;
     if (k == sizeof COMMANDS / sizeof *COMMANDS) return fail(&r, 2, AAUD_ERR_ARG, "no such command", argv[1]);
     r.command = COMMANDS[k].name;
     a.volume = 1;
@@ -971,7 +987,7 @@ static int run_all(int argc, char **argv) {
         a.rate = 48000;
         a.channels = 2;
     }
-    bad = parse(argc, argv, COMMANDS[k].command, COMMANDS[k].files, &a, &culprit);
+    bad = parse(argc, argv, COMMANDS[k].command, COMMANDS[k].files, (uint32_t)lead, &a, &culprit);
     if (bad) return fail(&r, 2, AAUD_ERR_ARG, bad, culprit);
     switch (COMMANDS[k].command) {
     case DEVICES: return run_devices(&r, &a);

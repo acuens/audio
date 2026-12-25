@@ -155,6 +155,8 @@ void aaud__ring_drop(aaud_ring *r) { AAUD_STORE(&r->tail, AAUD_LOAD(&r->head)); 
 
 /* ---------------------------------------------------------------- a loopback timeline without holes */
 
+#define A_DAY (INT64_C(86400) * 1000000000)
+
 static uint64_t frames_ns(uint64_t frames, uint32_t rate) { return aaud__scale(frames, 1000000000u, rate); }
 
 void aaud__gap_start(aaud__gap *g, uint64_t now_ns, uint32_t rate, uint32_t hold_frames) {
@@ -165,10 +167,13 @@ void aaud__gap_start(aaud__gap *g, uint64_t now_ns, uint32_t rate, uint32_t hold
     g->idle = 0;
 }
 
+/* Signed, for a time may come before the one that is reached, also before 0: a computer that has just started may be
+ * handed a packet longer than it runs. */
 static uint32_t gap_fill(aaud__gap *g, uint64_t to_ns) {
+    int64_t hole = (int64_t)(to_ns - g->end_ns);
     uint64_t n;
-    if (to_ns <= g->end_ns) return 0;
-    n = aaud__scale(to_ns - g->end_ns, g->rate, 1000000000u);
+    if (hole <= 0) return 0;
+    n = aaud__scale((uint64_t)hole, g->rate, 1000000000u);
     if (n > UINT32_MAX) n = UINT32_MAX;
     g->end_ns += frames_ns(n, g->rate);
     return (uint32_t)n;
@@ -189,6 +194,10 @@ uint32_t aaud__gap_packet(aaud__gap *g, uint64_t first_ns, uint32_t frames) {
     uint32_t fill = 0;
     uint64_t length = frames_ns(frames, g->rate);
     int64_t off = (int64_t)(first_ns - g->end_ns), jitter = (int64_t)(g->hold_ns / 2);
+    if (off > A_DAY || off < -A_DAY) { /* that is no time: the packet follows the last one, and no sum below overflows */
+        first_ns = g->end_ns;
+        off = g->slip = 0;
+    }
     if (g->idle || off > g->slip + jitter) {
         fill = gap_fill(g, first_ns);
         g->slip = (int64_t)(first_ns - g->end_ns);
@@ -342,6 +351,7 @@ void aaud__capture(aaud_stream *s, const void *dev, uint32_t frames) {
     const uint8_t *from = (const uint8_t *)dev;
     while (frames) {
         uint32_t n = aaud__min(frames, s->cfg.period_frames);
+        if (!from && AAUD_LOAD(&s->quit)) return; /* hours of silence after hours of sleep: nobody waits for them */
         if (!b->active) {
             if (from && s->cfg.on_data) aaud__copy(s->silent, from, (size_t)n * s->frame_bytes);
             push(s, from && !s->cfg.on_data ? from : s->silent, n);

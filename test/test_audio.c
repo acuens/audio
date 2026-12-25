@@ -440,9 +440,9 @@ static double leftover(uint32_t from, uint32_t to, float freq, int quality, int 
 
 static void test_quality(void) {
     static const float FREQ[] = {100, 1000, 5000, 10000};
-    float x[600], y[1400];
+    float x[600], y[1400], z[1400];
     aaud_resampler *rs = 0;
-    size_t i, n = 0;
+    size_t i, n = 0, m = 0;
     for (i = 0; i < 4; i++) {
         double up = leftover(44100, 48000, FREQ[i], AAUD_RESAMPLE_SINC, 0), down = leftover(48000, 44100, FREQ[i], AAUD_RESAMPLE_SINC, 0);
         double cubic = leftover(44100, 48000, FREQ[i], AAUD_RESAMPLE_CUBIC, 0), linear = leftover(44100, 48000, FREQ[i], AAUD_RESAMPLE_LINEAR, 0);
@@ -460,6 +460,14 @@ static void test_quality(void) {
     x[11] = INFINITE;
     CHECK(!aaud_resampler_process(rs, x, 600, y, 1400, &n));
     EACH(k, n, y[k] > -3 && y[k] < 3);
+    x[12] = -INFINITE; /* as the header says: the bits that 0, 1 and -1 give */
+    aaud_resampler_reset(rs);
+    CHECK(!aaud_resampler_process(rs, x, 600, y, 1400, &n) && n > 1200);
+    x[10] = 0;
+    x[11] = 1;
+    x[12] = -1;
+    aaud_resampler_reset(rs);
+    CHECK(!aaud_resampler_process(rs, x, 600, z, 1400, &m) && m == n && !memcmp(y, z, n * sizeof(float)));
     aaud_resampler_destroy(rs);
 }
 
@@ -894,6 +902,7 @@ static void group_alloc(void) {
 static void group_gap(void) {
     aaud__gap g;
     uint64_t now = 5 * (uint64_t)SECOND, music, total, start = now;
+    static const uint64_t FAR[] = {INT64_MAX, (uint64_t)INT64_MAX + 1, INT64_MAX - (int64_t)SECOND, (uint64_t)INT64_MAX + SECOND, UINT64_MAX / 4, UINT64_MAX / 4 * 3};
     uint32_t n, turn, wrong = 0;
     /* a second of nothing: frames for all but the time that a packet may be late */
     aaud__gap_start(&g, now, 48000, 960);
@@ -925,6 +934,17 @@ static void group_gap(void) {
     CHECK(!wrong);
     /* time that stands still or goes back does no harm */
     CHECK(!aaud__gap_idle(&g, 0) && !aaud__gap_packet(&g, 1, 441) && !aaud__gap_packet(&g, 0, 441));
+    /* a computer that runs for two seconds and gets a packet of ten: it began before 0, which is no silence */
+    aaud__gap_start(&g, 2 * (uint64_t)SECOND, 8000, 320);
+    CHECK(aaud__gap_idle(&g, 2050000000u) == 80 && !aaud__gap_packet(&g, (uint64_t)2055000000u - 10 * (uint64_t)SECOND, 80000));
+    /* times that cannot be fill nothing, and what follows them is in its place; a hole of two hours is one */
+    for (turn = 0; turn < sizeof FAR / sizeof *FAR; turn++) {
+        aaud__gap_start(&g, start, 48000, 960);
+        CHECK(aaud__gap_idle(&g, start + SECOND) == 47040 && aaud__gap_packet(&g, start + SECOND, 480) == 960);
+        for (n = 0; n < 3; n++) CHECK(!aaud__gap_packet(&g, g.end_ns + FAR[turn], 480));
+        CHECK(!aaud__gap_packet(&g, start + SECOND + SECOND / 25, 480) && aaud__gap_packet(&g, start + 7200 * (uint64_t)SECOND, 480) == 7199 * 48000u - 5 * 480);
+        CHECK(aaud__gap_idle(&g, start + 7201 * (uint64_t)SECOND) == 48000 - 480 - 960 && !aaud__gap_packet(&g, g.end_ns + FAR[turn], 480));
+    }
 }
 
 /* ---------------------------------------------------------------- stream: the null device, step by step */
@@ -1121,6 +1141,11 @@ static void test_states(void) {
     CHECK(aaud_write(s, x, 1, &n) == AAUD_ERR_STATE && !aaud_null_pump(s, 4000) && !aaud_clock(s, &k) && k.xruns == 1 && aaud_avail(s) == 2048);
     CHECK(!aaud_flush(s) && !aaud_avail(s) && !aaud_null_pump(s, 10) && aaud_avail(s) == 10 && !aaud_stop(s) && aaud_avail(s) == 10); /* what has arrived can still be read */
     CHECK(!aaud_read(s, x, 100, &n) && n == 10 && !aaud_read(s, x, 100, &n) && !n && !aaud_close(s));
+    /* silence for a night of sleep does not hold up aaud_stop */
+    CHECK(!aaud_open(&c, &s) && !aaud_start(s));
+    AAUD_STORE(&s->quit, 1);
+    aaud__capture(s, 0, UINT32_MAX);
+    CHECK(!s->moved && !aaud_close(s));
     /* a loopback that nobody plays to: nothing, or silence */
     for (i = 0; i < 2; i++) {
         c = null_cfg(AAUD_LOOPBACK);
@@ -1508,6 +1533,39 @@ static int loopback_once(int silence, int last) {
 
 static void test_system_loopback(int silence) { CHECK(loopback_once(silence, 0) || loopback_once(silence, 0) || loopback_once(silence, 1)); }
 
+#ifdef _WIN32
+/* a driver that gives times which cannot be: no hours of silence, and the clock does not go there */
+static void test_system_lies(void) {
+    static const uint64_t LIE[] = {3 * 3600 * (uint64_t)10000000, UINT64_MAX / 2, 0 - 3600 * (uint64_t)10000000};
+    aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
+    aaud_stream *s = 0;
+    aaud_clock_info k;
+    uint64_t t0;
+    uint32_t n, turn, i, wrong = 0;
+    fake_reset(FAKE_NICE);
+    c.flags = AAUD_F_LOOPBACK_SILENCE;
+    c.buffer_frames = 1 << 20;
+    CHECK(!aaud_open(&c, &s));
+    t0 = aaud__now_ns();
+    CHECK(!aaud_start(s));
+    for (turn = 0; turn < 3; turn++) {
+        fake_play_music(0);
+        aaud__sleep_ms(60);
+        fake_lie(LIE[turn]);
+        fake_play_music(1);
+        for (i = 0; i < 40; i++) {
+            aaud__sleep_ms(1);
+            aaud_clock(s, &k);
+            wrong += k.monotonic_ns + SECOND < t0 || k.monotonic_ns > aaud__now_ns() + SECOND;
+        }
+    }
+    n = aaud_avail(s);
+    /* without its time a packet is off by what the thread came late */
+    CHECK(!wrong && n > 4800 && n <= (aaud__now_ns() - t0) / 1000000 * 48 + 4800);
+    CHECK(!aaud_close(s) && !fake_open());
+}
+#endif
+
 /* the speakers are pulled out: the headphones play on */
 static void test_system_lost(void) {
     aaud_cfg c = auto_cfg(AAUD_PLAY);
@@ -1634,6 +1692,9 @@ static void group_system(void) {
     test_system_capture(FAKE_STUBBORN);
     test_system_loopback(0);
     test_system_loopback(1);
+#ifdef _WIN32
+    test_system_lies();
+#endif
     test_system_lost();
     test_system_late(AAUD_PLAY);
     test_system_late(AAUD_CAPTURE);

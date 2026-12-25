@@ -527,6 +527,12 @@ static int rig_up(machine *m, const char *id) {
     return rc == AAUD_ERR_DISCONNECTED ? AAUD_ERR_NO_DEVICE : rc;
 }
 
+/* a time that the system gives, in 100 ns, or 0; one that is not within a minute of mine is none */
+static uint64_t time_of(UINT64 when, uint64_t mine) {
+    const uint64_t minute = 600000000;
+    return when && when - mine / 100 + minute < 2 * minute ? when * 100 : mine;
+}
+
 /* fills what is free of the device's buffer */
 static HRESULT play_on(machine *m) {
     UINT32 padding = 0, n;
@@ -550,7 +556,7 @@ static HRESULT play_on(machine *m) {
         at = aaud__scale(pos, m->s->br.dev_rate, m->hz);
         late = m->given > at ? m->given - at : 0;
     }
-    aaud__publish(m->s, late, when ? when * 100 : aaud__now_ns());
+    aaud__publish(m->s, late, time_of(when, aaud__now_ns()));
     return 0;
 }
 
@@ -573,7 +579,7 @@ static HRESULT take_in(machine *m) {
         hr = m->take->v->GetBuffer(m->take, &p, &n, &flags, &pos, &when);
         if (hr < 0) return hr;
         if (hr == S_NO_PACKET || !n) break;
-        first = when && !(flags & PACKET_NO_TIME) ? when * 100 : aaud__now_ns() - aaud__scale(n, 1000000000u, rate);
+        first = time_of(flags & PACKET_NO_TIME ? 0 : when, aaud__now_ns() - aaud__scale(n, 1000000000u, rate));
         if (fill) {
             quiet = aaud__gap_packet(&m->gap, first, n);
             aaud__capture(s, 0, quiet);

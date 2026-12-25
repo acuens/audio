@@ -38,6 +38,9 @@ void fake_unplug(int which); /* output 0 or 1, or the microphone, 2, is gone: ev
 void fake_replug(int which);
 void fake_play_music(int on); /* another program plays, or stops to: a sawtooth of 1000 frames from 0 to 0.5 */
 void fake_hang(uint32_t ms); /* the devices run on while the next call into the system takes so long */
+#ifdef _WIN32
+void fake_lie(uint64_t when); /* what the time of the next recorded packet is wrong by, in 100 ns */
+#endif
 uint32_t fake_heard(int which, float *pcm, uint32_t frames); /* what was played, 2 channels; how much there is */
 int fake_open(void); /* objects that were not given back */
 int fake_calls(void); /* devices opened since the reset */
