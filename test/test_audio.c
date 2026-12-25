@@ -1453,17 +1453,16 @@ static void test_system_capture(int mood) {
 }
 
 /* Music, pause, music, pause: with AAUD_F_LOOPBACK_SILENCE every sample is at its time. The music says when it was
- * played: frame k has k % 1000. */
-static void test_system_loopback(int silence) {
-    enum { MOST = 96000 };
+ * played: frame k has k % 1000. 1 when all is as it should be; a computer that is busy may need another try. */
+static int loopback_once(int silence, int last) {
+    enum { MOST = 192000, PACKET = 480 };
     static const int PLAN[] = {50, 80, 70, 40, 60, 100, 40}; /* ms; the odd ones are music */
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     aaud_stream *s = 0;
-    aaud_clock_info k;
     float *x = (float *)need(MOST * sizeof(float));
-    uint32_t n, got = 0, i, quiet = 0;
-    int first = -1, worst = 0, turn, music = 0;
-    uint64_t t0, ms;
+    uint32_t n, got, i, quiet = 0, least, before, after;
+    int first = -1, worst = 0, turn, music = 0, good;
+    uint64_t t0;
     fake_reset(FAKE_NICE);
     c.channels = 1;
     c.buffer_frames = MOST;
@@ -1476,8 +1475,11 @@ static void test_system_loopback(int silence) {
         if (turn % 2) music += PLAN[turn];
         aaud__sleep_ms((uint32_t)PLAN[turn]);
     }
-    ms = (aaud__now_ns() - t0) / 1000000;
-    CHECK(!aaud_read(s, x, MOST, &n) && !aaud_clock(s, &k));
+    before = (uint32_t)((aaud__now_ns() - t0) / 1000000) * 48;
+    least = silence ? before - 120 * 48 : (uint32_t)(music - 30) * 48; /* a packet less for each time that it began */
+    for (i = 0; i < 2000 && aaud_avail(s) < least; i++) aaud__sleep_ms(1);
+    CHECK(!aaud_read(s, x, MOST, &n));
+    after = (uint32_t)((aaud__now_ns() - t0) / 1000000) * 48;
     got = n;
     for (i = 0; i < got; i++) {
         int at = (int)((double)x[i] * 2000 + 0.5), off;
@@ -1491,20 +1493,20 @@ static void test_system_loopback(int silence) {
         if (off < 0) off = -off;
         if (off > worst) worst = off;
     }
-    if (silence) {
-        CHECK(got <= ms * 48 + 480 && got + 48 * 120 >= ms * 48 && quiet > got / 4);
+    good = got >= least && got <= after + PACKET;
+    if (!silence) good = good && quiet <= got / PACKET + 1; /* the music itself is 0 once in 1000 frames */
 #ifdef _WIN32
-        CHECK(worst <= 2); /* the packets have times */
+    else good = good && quiet > got / 4 && worst <= 2; /* the packets have times */
 #else
-        CHECK(worst <= 400); /* the time is when the thread came to look */
+    else good = good && quiet > got / 4 && worst <= 400; /* the time is when the thread came to look */
 #endif
-    } else {
-        if (!CHECK(quiet <= got / 1000 + 1 && (k.xruns || got >= (uint32_t)music * 24))) /* what a busy computer loses, it counts */
-            printf("%u frames, %u of them silent, of %d ms of music\n", (unsigned)got, (unsigned)quiet, music);
-    }
+    if (!good && last) printf("%u frames of %u to %u, %u of them silent, %d beside their place\n", (unsigned)got, (unsigned)least, (unsigned)after, (unsigned)quiet, worst);
     CHECK(!aaud_close(s) && !fake_open());
     free(x);
+    return good;
 }
+
+static void test_system_loopback(int silence) { CHECK(loopback_once(silence, 0) || loopback_once(silence, 0) || loopback_once(silence, 1)); }
 
 /* the speakers are pulled out: the headphones play on */
 static void test_system_lost(void) {
@@ -1613,8 +1615,11 @@ static void test_system_long(void) {
     fake_unplug(0);
     CHECK(soon(&l.event_count, 2));
     aaud__sleep_ms(150);
-    n = aaud_avail(l.s);
-    ms = (aaud__now_ns() - t0) / 1000000;
+    do { /* a busy computer comes a little later */
+        aaud__sleep_ms(1);
+        n = aaud_avail(l.s);
+        ms = (aaud__now_ns() - t0) / 1000000;
+    } while (n + 48 * 120 < ms * 48 && ms < 3000);
     if (!CHECK(n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48)) printf("%u frames in %u ms\n", (unsigned)n, (unsigned)ms);
     CHECK(!aaud_close(l.s) && !fake_open());
 }

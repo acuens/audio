@@ -295,11 +295,10 @@ static sframes play_on(aaud_stream *s, card *k, sframes room) {
     return 0;
 }
 
-static sframes take_in(aaud_stream *s, card *k, sframes there) {
+static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
     int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE);
     uint32_t rate = s->br.dev_rate;
     if (fill) {
-        uint64_t now = aaud__now_ns();
         uint32_t n = there > 0 ? aaud__gap_packet(&k->gap, now - aaud__scale((uint64_t)there, 1000000000u, rate), (uint32_t)there)
                                : aaud__gap_idle(&k->gap, now);
         aaud__capture(s, 0, n);
@@ -318,9 +317,11 @@ static sframes take_in(aaud_stream *s, card *k, sframes there) {
 static int turn(aaud_stream *s, card *k) {
     const alsa *a = &k->a;
     sframes n = 0, late = 0;
+    uint64_t now;
     if (k->started) n = a->pcm_wait(k->pcm, 50);
+    now = aaud__now_ns(); /* before the question: there is no silence yet for the time after it */
     if (n >= 0) n = a->pcm_avail_update(k->pcm);
-    if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0);
+    if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0, now);
     if (n >= 0 && !k->started) {
         n = a->pcm_start(k->pcm);
         if (n == -EBADFD) n = 0; /* it began by itself when its buffer was full */

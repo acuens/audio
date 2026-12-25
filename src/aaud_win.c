@@ -559,6 +559,7 @@ static HRESULT take_in(machine *m) {
     aaud_stream *s = m->s;
     int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE), some = 0;
     uint32_t rate = s->br.dev_rate, quiet;
+    uint64_t now = aaud__now_ns(); /* before the questions: there is no silence yet for the time after them */
     HRESULT hr;
     for (;;) {
         UINT32 n = 0;
@@ -586,7 +587,7 @@ static HRESULT take_in(machine *m) {
         if (hr < 0) return hr;
     }
     if (fill && !some) {
-        quiet = aaud__gap_idle(&m->gap, aaud__now_ns());
+        quiet = aaud__gap_idle(&m->gap, now);
         aaud__capture(s, 0, quiet);
         if (quiet) aaud__publish(s, 0, m->gap.end_ns);
     }

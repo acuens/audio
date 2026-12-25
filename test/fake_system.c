@@ -29,7 +29,9 @@ typedef struct voice { /* an open device */
     uint64_t place[PACKETS]; /* the time, in frames since Start, of each packet that waits to be taken */
 } voice;
 
-static int mood, music, opened, live, hang;
+static int mood, opened, live, hang;
+static uint64_t switches[32]; /* the times at which the music began or stopped */
+static int switched;
 static int gone[3], generation[3];
 static uint64_t music_epoch;
 static float *heard[2];
@@ -42,7 +44,7 @@ static uint32_t heard_n[2];
 void fake_reset(int how) {
     int i;
     SET(mood, how);
-    SET(music, 0);
+    SET(switched, 0);
     SET(opened, 0);
     SET(hang, 0);
     music_epoch = aaud__now_ns();
@@ -60,7 +62,17 @@ void fake_unplug(int which) {
     SET(gone[which], 1);
 }
 void fake_replug(int which) { SET(gone[which], 0); }
-void fake_play_music(int on) { SET(music, on); }
+void fake_play_music(int on) {
+    int n = GET(switched);
+    if (on == n % 2 || n == 32) return;
+    switches[n] = aaud__now_ns();
+    SET(switched, n + 1);
+}
+static int music_at(uint64_t ns) { /* whenever somebody comes to ask */
+    int n = GET(switched);
+    while (n && switches[n - 1] > ns) n--;
+    return n % 2;
+}
 void fake_hang(uint32_t ms) { SET(hang, (int)ms); }
 int fake_open(void) { return GET(live); }
 int fake_calls(void) { return GET(opened); }
@@ -111,7 +123,7 @@ static void voice_run(voice *v) {
         return;
     }
     for (; v->seen + v->period <= now; v->seen += v->period) { /* in packets */
-        if (v->echo && !GET(music)) continue;
+        if (v->echo && !music_at(v->began + aaud__scale(v->seen, 1000000000u, v->rate))) continue;
         if (v->in - v->out + v->period > v->size || (v->in - v->out) / v->period >= PACKETS - 1) {
             v->broken = 1;
         } else {
