@@ -1,0 +1,117 @@
+name: CI
+
+# Runs only when started by hand (Actions > CI > Run workflow, or
+# `gh workflow run ci.yml --ref main`). Pushes, pull requests and tags start
+# nothing, so no run uses minutes unasked.
+#
+# The program, the library and the module with GCC and Clang, every test, every
+# audit. The runners have no sound card: streams run on the null device and on the
+# sound system that the tests bring along (test/fake_system.c), and the program has to
+# say "no such audio device" with exit status 3.
+#
+# Linux and Windows always. macOS (Apple silicon) runs only when asked for
+# (-f macos=true) and never blocks.
+on:
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build and test on macOS (informative, never blocks)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  linux:
+    name: Linux (GCC 14 and Clang, sanitizers, module, audit)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-14 clang lld llvm mingw-w64-x86-64-dev
+          gcc-14 --version | head -n 1
+          clang --version | head -n 1
+
+      - name: Build, test, audit (GCC 14)
+        env:
+          CC: gcc-14
+          AUDIT_IDENTITY: 0
+        run: ./build.sh
+
+      - name: The same with Clang
+        env:
+          CC: clang
+        run: |
+          ./build.sh build
+          ./build.sh test
+          ./build.sh audit program
+
+      - name: Speed (shared runners, informative)
+        continue-on-error: true
+        run: ./build.sh bench
+
+  windows:
+    name: Windows (MinGW-w64 UCRT64 GCC and Clang, module, audit)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The runner's MSYS2 provides a native MinGW-w64 gcc (UCRT) and clang; the module
+      # needs wasm-ld, which is in the package of lld.
+      - name: MinGW-w64 gcc, clang and lld
+        run: |
+          /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
+          echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+
+      - name: Build, test, audit (GCC)
+        env:
+          AUDIT_IDENTITY: 0
+        run: |
+          gcc --version | head -n 1
+          clang --version | head -n 1
+          ./build.sh
+
+      - name: The same with Clang
+        env:
+          CC: clang
+        run: |
+          ./build.sh build
+          ./build.sh test
+          ./build.sh audit program
+
+  macos:
+    name: macOS (Apple silicon, informative)
+    if: ${{ inputs.macos }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, test, audit
+        env:
+          AUDIT_IDENTITY: 0
+        run: |
+          ./build.sh build
+          ./build.sh test
+          ./build.sh audit

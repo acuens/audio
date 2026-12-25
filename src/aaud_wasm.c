@@ -37,14 +37,13 @@ static uint32_t pages(void) { return aaud_test_pages(); }
 static int grow(uint32_t more) { return aaud_test_grow(more); }
 static block *at(uint32_t pos) { return (block *)(void *)(aaud_test_memory + pos); }
 static uint64_t position(const void *p) { return (uint64_t)((uintptr_t)p - (uintptr_t)aaud_test_memory); }
+void *aaud_wasm_alloc(size_t n); /* the public header has these for the module alone */
+void aaud_wasm_free(void *p);
+void aaud_wasm_reset(void);
 #endif
 
 static uint32_t top; /* the end of the last block; valid once ready is set, whatever its value */
 static int ready;
-
-void *aaud_wasm_alloc(size_t n);
-void aaud_wasm_free(void *p);
-void aaud_wasm_reset(void);
 
 /* gives everything back at once: no pointer from before may be used again */
 void aaud_wasm_reset(void) {

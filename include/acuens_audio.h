@@ -273,6 +273,13 @@ int aaud_wav_header_write(uint8_t *buf, size_t cap, uint32_t rate, uint32_t chan
 
 void aaud_free(void *p);
 
+/* The module acuens_audio.wasm alone: its memory. A block is aligned to 16 bytes; NULL when there is no more. */
+#ifdef __wasm__
+void *aaud_wasm_alloc(size_t n);
+void aaud_wasm_free(void *p); /* NULL, and what is free already, does nothing */
+void aaud_wasm_reset(void);   /* everything at once: no pointer from before may be used again */
+#endif
+
 #ifdef __cplusplus
 }
 #endif

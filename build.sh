@@ -16,8 +16,8 @@
 #                                   tsan  (Linux) ring and streams under ThreadSanitizer
 #   ./build.sh audit [PART ...]   test/audit.c; PART: source, program, wasm, workflows, privacy, cross (ARM64 for macOS and
 #                                 Windows), analyzer (gcc -fanalyzer)
-#   ./build.sh fuzz [SECONDS] [DRIVER.c]  test/fuzz_entry.c with edge coverage, driven by a program that calls ac_fuzz_target.
-#                                 Default: 30 seconds, $ACUENS_ROOT/etc/forge/acuens_ufuzz.c
+#   ./build.sh fuzz [SECONDS] [DRIVER.c]  test/fuzz_entry.c with edge coverage, ASan and UBSan, driven by a program that calls
+#                                 ac_fuzz_target; not on Windows. Default: 30 seconds, $ACUENS_ROOT/etc/forge/acuens_ufuzz.c
 #   ./build.sh bench              how much faster than real time
 #   ./build.sh install PREFIX     PREFIX/bin, PREFIX/lib, PREFIX/include
 #   ./build.sh clean
@@ -292,11 +292,11 @@ run_tests() {
 }
 
 fuzz() {
+    [ $OS != windows ] || die "fuzz: not on Windows, whose ld has no edges of clang's guards; test unit has the group mutate"
     seconds=${1:-30} driver=${2:-${ACUENS_ROOT:-}/etc/forge/acuens_ufuzz.c}
     need_clang fuzz
     [ -f "$driver" ] || die "fuzz: no driver $driver: give a C file with a main that calls int ac_fuzz_target(const uint8_t *, size_t)"
-    san="$TRAP"
-    if [ $OS = linux ]; then san="-O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all"; fi
+    san="-O1 -g -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all"
     rm -rf build/fuzz
     mkdir -p build/fuzz/found build/fuzz/seeds
     "$CLANG" -std=c99 -O1 -g -c -o build/fuzz/driver.o "$driver" # not held to our warnings, not measured
@@ -307,8 +307,8 @@ fuzz() {
     done
     all $pids || die "fuzz: a source does not compile"
     "$CLANG" $san -o "build/fuzz/fuzz$EXE" build/fuzz/*.o $(plain_link)
-    "$CC" $WARN -Itest -DAAUD_CLI_TEST -o "build/fuzz/seeds$EXE" $LIB_SRC $TEST_SRC $(plain_link)
-    "build/fuzz/seeds$EXE" seeds build/fuzz/seeds
+    "$CC" $WARN -Itest -DAAUD_CLI_TEST -o "build/fuzz/make_seeds$EXE" $LIB_SRC $TEST_SRC $(plain_link)
+    "build/fuzz/make_seeds$EXE" seeds build/fuzz/seeds
     "build/fuzz/fuzz$EXE" --seconds "$seconds" --max-len 4096 --seeds build/fuzz/seeds --out build/fuzz/found
 }
 

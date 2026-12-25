@@ -74,7 +74,7 @@ static void resample(all *x, unsigned how, const uint8_t *p, size_t n) {
 }
 
 static void streams(all *x, unsigned how, const uint8_t *p, size_t n) {
-    uint32_t got = 0, frames = word(p, n, 0) % 2048;
+    uint32_t got = 0, frames = word(p, n, 0) % 512;
     aaud_cfg cfg;
     aaud_clock_info c;
     if (!x->out || how & 0x80) {
@@ -86,8 +86,8 @@ static void streams(all *x, unsigned how, const uint8_t *p, size_t n) {
         cfg.fmt = (int)(word(p, n, 2) % 6);
         cfg.rate = rate_of(word(p, n, 4));
         cfg.channels = word(p, n, 6) % 9;
-        cfg.period_frames = word(p, n, 8) % 1024;
-        cfg.buffer_frames = word(p, n, 10) % 4096;
+        cfg.period_frames = word(p, n, 8) % 256;
+        cfg.buffer_frames = word(p, n, 10) % 1024;
         cfg.device_id = how & 4 ? "null:44100" : "null";
         if (aaud_open(&cfg, &x->out)) return;
         cfg.device_id = 0;

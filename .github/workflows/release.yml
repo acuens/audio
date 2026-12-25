@@ -1,0 +1,287 @@
+name: Release
+
+# Runs only when started by hand. Pushing a tag starts nothing. A release is
+#   git tag v1.0.0 && git push origin v1.0.0
+#   gh workflow run release.yml -f tag=v1.0.0 -f dry_run=false
+# The default is a dry run: everything is built, tested and audited, checksums and
+# acuens-release.json are written to the run summary, but nothing is attested or
+# published.
+#
+# Jobs: tag (read-only) checks the tag and that it is AAUD_VERSION, takes the notes out
+# of CHANGELOG.md and packs the source (git archive: the tracked files); build
+# (read-only, from the tag) builds, tests and audits on Linux and Windows, and the module
+# on Linux; macos does the same for Apple silicon only when asked for (-f macos=true),
+# and its failure stops nothing; publish computes checksums, attests the files and
+# creates the release. If that fails, re-run only the failed job: nothing is rebuilt.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag to release, vMAJOR.MINOR.PATCH (must already exist)
+        required: true
+        type: string
+      dry_run:
+        description: Dry run (build, test and audit, but attest and publish nothing)
+        type: boolean
+        default: true
+      macos:
+        description: Also the program for macOS (left out when that build fails)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    name: Tag, version, notes and source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      commit: ${{ steps.commit.outputs.commit }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag
+        run: |
+          echo "$TAG" | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || { echo "::error::not vMAJOR.MINOR.PATCH"; exit 1; }
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - id: commit
+        run: |
+          grep -qx "#define AAUD_VERSION \"${TAG#v}\"" include/acuens_audio.h || { echo "::error::AAUD_VERSION is not ${TAG#v}"; exit 1; }
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: What the changelog says of it
+        run: |
+          mkdir -p build
+          awk -v want="$TAG" '/^## / { on = $2 == want; next } on' CHANGELOG.md > build/notes.md
+          grep -q '[^[:space:]]' build/notes.md || { echo "::error::CHANGELOG.md has nothing about $TAG"; exit 1; }
+          cat build/notes.md
+
+      - name: Source tarball
+        run: git archive --format=tar.gz --prefix="acuens-audio-$TAG/" -o "build/acuens-audio-$TAG-source.tar.gz" HEAD
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: build/notes.md
+          if-no-files-found: error
+          retention-days: 1
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: file-source
+          path: build/acuens-audio-${{ inputs.tag }}-source.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    name: Files for ${{ matrix.platform }}
+    needs: tag
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+            ext: ''
+          - os: windows-latest
+            platform: windows-x86_64
+            ext: .exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+      PLATFORM: ${{ matrix.platform }}
+      EXT: ${{ matrix.ext }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: MinGW-w64 gcc, clang and lld (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          /c/msys64/usr/bin/pacman.exe -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-clang mingw-w64-ucrt-x86_64-lld
+          echo 'C:\msys64\ucrt64\bin' >> "$GITHUB_PATH"
+
+      - name: GCC 14, Clang, lld and MinGW headers (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-14 clang lld llvm mingw-w64-x86-64-dev
+          echo "CC=gcc-14" >> "$GITHUB_ENV"
+
+      - name: Build, test, audit
+        env:
+          AUDIT_IDENTITY: 0
+        run: ./build.sh
+
+      - name: Name the files
+        run: |
+          mkdir -p dist
+          cp "build/acuens-audio$EXT" "dist/acuens-audio-$TAG-$PLATFORM$EXT"
+          if [ "$PLATFORM" = linux-x86_64 ]; then cp build/acuens_audio.wasm "dist/acuens_audio-$TAG.wasm"; fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: file-${{ matrix.platform }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  macos:
+    name: Program for macos-arm64 (never blocks)
+    needs: tag
+    if: ${{ inputs.macos }}
+    runs-on: macos-26
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Build, test, audit
+        env:
+          AUDIT_IDENTITY: 0
+        run: |
+          ./build.sh build
+          ./build.sh test
+          ./build.sh audit
+          mkdir -p dist
+          cp build/acuens-audio "dist/acuens-audio-$TAG-macos-arm64"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: file-macos-arm64
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Checksums, attestation, release
+    needs: [tag, build, macos]
+    # macos may be left out or fail; tag and build may not
+    if: ${{ !cancelled() && needs.tag.result == 'success' && needs.build.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the release
+      id-token: write # sign the attestation with this run's identity
+      attestations: write # store the attestation
+    env:
+      TAG: ${{ inputs.tag }}
+      COMMIT: ${{ needs.tag.outputs.commit }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      MACOS: ${{ inputs.macos }}
+      PRIVATE: ${{ github.event.repository.private }} # no attestation there: the notes promise none
+      REPO: ${{ github.repository }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: file-*
+          path: dist
+          merge-multiple: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+          path: notes
+
+      # What is released is listed once, here: the attestation and the release take it from the output.
+      - name: SHA256SUMS.txt, acuens-release.json, release notes
+        id: files
+        run: |
+          cd dist
+          files="acuens-audio-$TAG-linux-x86_64 acuens-audio-$TAG-windows-x86_64.exe acuens_audio-$TAG.wasm acuens-audio-$TAG-source.tar.gz"
+          if [ -f "acuens-audio-$TAG-macos-arm64" ]; then
+            files="$files acuens-audio-$TAG-macos-arm64"
+          elif [ "$MACOS" = true ]; then
+            echo "::warning::no program for macOS: its build failed, the release goes on without it"
+          fi
+          for f in $files; do [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }; done
+          [ "$(find . -type f | wc -l)" -eq "$(echo $files | wc -w)" ] || { echo "::error::unexpected files: $(ls)"; exit 1; }
+          { echo "paths<<EOF"; printf 'dist/%s\n' $files; echo EOF; } >> "$GITHUB_OUTPUT"
+          sha256sum $files > SHA256SUMS.txt
+          for f in $files; do
+            case $f in
+              *.wasm) kind=wasm platform=wasm32 ;;
+              *-source.tar.gz) kind=source platform=any ;;
+              *) kind=cli platform=${f#acuens-audio-"$TAG"-} platform=${platform%.exe} ;;
+            esac
+            jq -n --arg file "$f" --arg kind "$kind" --arg platform "$platform" --argjson bytes "$(wc -c < "$f")" \
+              --arg sha256 "$(sha256sum "$f" | cut -d' ' -f1)" '$ARGS.named'
+          done | jq -s --arg tag "$TAG" --arg commit "$COMMIT" '{name: "audio", version: $tag[1:], tag: $tag, commit: $commit,
+            license: "MIT", homepage: "https://github.com/acuens/audio", repository: "https://github.com/acuens/audio",
+            dependencies: [], artifacts: .}' > acuens-release.json
+          {
+            cat ../notes/notes.md
+            echo
+            echo "---"
+            echo
+            if [ "$PRIVATE" = true ]; then
+              echo "Built by GitHub Actions at \`$TAG\` (\`$COMMIT\`), [workflow run]($RUN_URL)."
+            else
+              echo "Built by GitHub Actions from the public source at \`$TAG\` (\`$COMMIT\`), [workflow run]($RUN_URL),"
+              echo "with a build provenance attestation from GitHub for each file."
+            fi
+            echo
+            echo "| File | Bytes | SHA-256 |"
+            echo "| --- | ---: | --- |"
+            for f in $files; do echo "| \`$f\` | $(wc -c < "$f" | tr -d ' ') | \`$(sha256sum "$f" | cut -d' ' -f1)\` |"; done
+            echo
+            echo "### Verify before running"
+            echo
+            echo '```sh'
+            echo "sha256sum -c SHA256SUMS.txt --ignore-missing"
+            if [ "$PRIVATE" != true ]; then echo "gh attestation verify acuens-audio-$TAG-linux-x86_64 --repo $REPO"; fi
+            echo "chmod +x acuens-audio-$TAG-linux-x86_64 && ./acuens-audio-$TAG-linux-x86_64 --selftest"
+            echo '```'
+            echo
+            echo "- One file, no installation. Linux: glibc 2.34 or newer, links only libc.so.6, loads libasound.so.2 when"
+            echo "  it is there. Windows 10 or newer: not code-signed; KERNEL32 and the UCRT only."
+            echo "- \`acuens_audio-$TAG.wasm\`: no import; docs/ARCHITECTURE.md tells how to call it from JavaScript."
+            case $files in *macos*) echo "- macOS: 12 or newer on Apple silicon, not notarized (\`xattr -d com.apple.quarantine\` after verifying)." ;; esac
+            echo "- \`acuens-release.json\`: name, version, commit and the files above, for tools."
+          } > release-notes.md
+          { echo "## audio $TAG (dry run: $DRY_RUN)"; echo; cat release-notes.md; echo; echo '```json'; cat acuens-release.json; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build provenance attestation (public repositories)
+        if: ${{ !inputs.dry_run && !github.event.repository.private }}
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: ${{ steps.files.outputs.paths }}
+
+      - name: Create the GitHub release
+        if: ${{ !inputs.dry_run }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PATHS: ${{ steps.files.outputs.paths }}
+        run: |
+          gh release create "$TAG" --verify-tag --title "audio $TAG" --notes-file dist/release-notes.md \
+            $PATHS dist/SHA256SUMS.txt dist/acuens-release.json
