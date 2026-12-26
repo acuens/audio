@@ -212,6 +212,7 @@ struct aaud_stream {
 
     int state;          /* atomic */
     int quit;           /* atomic: the audio thread is to end */
+    int reading;        /* atomic: 1 while aaud_read, aaud_start or aaud_flush is the reader of a recording's ring */
     uint64_t cb_thread; /* atomic: which thread is inside a callback, 0 when none */
     int drain;          /* atomic: 1 aaud_flush asks for the last frame, 2 it is in drain_at */
     uint64_t drain_at;

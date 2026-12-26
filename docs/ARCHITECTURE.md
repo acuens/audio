@@ -56,6 +56,9 @@ logarithm are ours too. So GCC, Clang, x86, ARM and WebAssembly give the same bi
 - A callback may ask the clock. The control functions of its own stream return `AAUD_ERR_STATE` there: the library knows
   the thread that is in a callback, so nothing waits for itself.
 - When `aaud_stop` returns, the last callback has returned too.
+- `aaud_write` and `aaud_read` may go on while another thread starts, stops and flushes. A ring's head is only ever moved
+  by who writes, its tail by who reads: `aaud_stop` empties a player's ring in the place of the audio thread, which has
+  ended; for a recording `aaud_start` and `aaud_flush` take turns with `aaud_read`. The audio thread waits for neither.
 
 ## Time
 

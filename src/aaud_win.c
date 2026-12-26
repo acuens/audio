@@ -529,8 +529,8 @@ static int rig_up(machine *m, const char *id) {
 
 /* a time that the system gives, in 100 ns, or 0; one that is not within a minute of mine is none */
 static uint64_t time_of(UINT64 when, uint64_t mine) {
-    const uint64_t minute = 600000000;
-    return when && when - mine / 100 + minute < 2 * minute ? when * 100 : mine;
+    uint64_t ns = when > UINT64_MAX / 100 ? 0 : when * 100;
+    return ns && (ns > mine ? ns - mine : mine - ns) < UINT64_C(60000000000) ? ns : mine;
 }
 
 /* fills what is free of the device's buffer */
@@ -571,7 +571,7 @@ static HRESULT take_in(machine *m) {
         UINT32 n = 0;
         DWORD flags = 0;
         UINT64 pos = 0, when = 0;
-        uint64_t first;
+        uint64_t first, length;
         BYTE *p = 0;
         hr = m->take->v->GetNextPacketSize(m->take, &n);
         if (hr < 0) return hr;
@@ -579,7 +579,9 @@ static HRESULT take_in(machine *m) {
         hr = m->take->v->GetBuffer(m->take, &p, &n, &flags, &pos, &when);
         if (hr < 0) return hr;
         if (hr == S_NO_PACKET || !n) break;
-        first = time_of(flags & PACKET_NO_TIME ? 0 : when, aaud__now_ns() - aaud__scale(n, 1000000000u, rate));
+        length = aaud__scale(n, 1000000000u, rate);
+        first = aaud__now_ns();
+        first = time_of(flags & PACKET_NO_TIME ? 0 : when, first > length ? first - length : 0);
         if (fill) {
             quiet = aaud__gap_packet(&m->gap, first, n);
             aaud__capture(s, 0, quiet);
@@ -588,7 +590,7 @@ static HRESULT take_in(machine *m) {
         aaud__capture(s, flags & PACKET_SILENT ? 0 : p, n);
         m->given += n;
         some = 1;
-        aaud__publish(s, 0, first + aaud__scale(n, 1000000000u, rate));
+        aaud__publish(s, 0, first + length);
         hr = m->take->v->ReleaseBuffer(m->take, n);
         if (hr < 0) return hr;
     }

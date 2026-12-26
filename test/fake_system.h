@@ -15,6 +15,7 @@
 #define LoadLibraryExW aaud_test_load
 #define GetProcAddress aaud_test_proc
 #define FreeLibrary aaud_test_unload
+#define QueryPerformanceCounter aaud_test_counter
 #else
 #define dlopen aaud_test_dlopen
 #define dlsym aaud_test_dlsym
@@ -28,7 +29,8 @@ enum {
     FAKE_BUSY = 3,
     FAKE_EMPTY = 4,   /* no device */
     FAKE_MISSING = 5, /* no library of the system */
-    FAKE_POOR = 6     /* the system has no memory left */
+    FAKE_POOR = 6,    /* the system has no memory left */
+    FAKE_PIECES = 7   /* takes every format; ALSA gives what has arrived in pieces, one after each wait */
 };
 
 /* two outputs, "Speakers" (the default) and "Headphones", and a microphone; for ALSA the monitor of the speakers, too */
@@ -40,6 +42,7 @@ void fake_play_music(int on); /* another program plays, or stops to: a sawtooth 
 void fake_hang(uint32_t ms); /* the devices run on while the next call into the system takes so long */
 #ifdef _WIN32
 void fake_lie(uint64_t when); /* what the time of the next recorded packet is wrong by, in 100 ns */
+void fake_uptime(uint32_t ms); /* the computer has just started: its clock shows so much now; 0: the true time. No stream is open */
 #endif
 uint32_t fake_heard(int which, float *pcm, uint32_t frames); /* what was played, 2 channels; how much there is */
 int fake_open(void); /* objects that were not given back */

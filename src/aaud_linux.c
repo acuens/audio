@@ -295,21 +295,22 @@ static sframes play_on(aaud_stream *s, card *k, sframes room) {
     return 0;
 }
 
+/* a read may give less than there is: the timeline of a loopback goes on by what was read */
 static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
-    int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE);
+    int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE), some = 0;
     uint32_t rate = s->br.dev_rate;
-    if (fill) {
-        uint32_t n = there > 0 ? aaud__gap_packet(&k->gap, now - aaud__scale((uint64_t)there, 1000000000u, rate), (uint32_t)there)
-                               : aaud__gap_idle(&k->gap, now);
-        aaud__capture(s, 0, n);
-    }
+    uint64_t first = now - aaud__scale((uint64_t)there, 1000000000u, rate); /* also before 0: aaud__gap knows */
     while (there > 0) {
         sframes n = k->a.pcm_readi(k->pcm, k->block, there < (sframes)k->chunk ? (uframes)there : k->chunk);
-        if (n == -EAGAIN || !n) return 0;
+        if (n == -EAGAIN || !n) break;
         if (n < 0) return n;
+        if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, first, (uint32_t)n));
         aaud__capture(s, k->block, (uint32_t)n);
+        first += aaud__scale((uint64_t)n, 1000000000u, rate);
         there -= n;
+        some = 1;
     }
+    if (fill && !some) aaud__capture(s, 0, aaud__gap_idle(&k->gap, first));
     return 0;
 }
 

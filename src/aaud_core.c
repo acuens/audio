@@ -505,16 +505,25 @@ int aaud_stop(aaud_stream *s) {
     AAUD_STORE(&s->quit, 1);
     s->ops->stop(s);
     AAUD_STORE(&s->state, AAUD_STATE_STOPPED);
-    if (s->ring && s->cfg.dir == AAUD_PLAY) aaud_ring_reset(s->ring);
+    if (s->ring && s->cfg.dir == AAUD_PLAY) aaud__ring_drop(s->ring); /* its reader has ended; aaud_write may go on */
     return AAUD_OK;
 }
 
+/* What was recorded and not read is thrown away. The other thread may be in aaud_read, and a ring has one reader: they
+ * take turns. The audio thread, which writes, has no part in this. */
+static void forget(aaud_stream *s) {
+    while (AAUD_SWAP(&s->reading, 1)) aaud__sleep_ms(0);
+    aaud__ring_drop(s->ring);
+    AAUD_STORE(&s->reading, 0);
+}
+
 int aaud_start(aaud_stream *s) {
-    int rc;
+    int rc, state;
     if (!s) return AAUD_ERR_ARG;
-    if (aaud__inside_callback(s) || AAUD_LOAD(&s->state) == AAUD_STATE_RUNNING) return AAUD_ERR_STATE;
-    if (AAUD_LOAD(&s->state) == AAUD_STATE_DISCONNECTED) aaud_stop(s);
-    if (s->ring && s->cfg.dir != AAUD_PLAY) aaud_ring_reset(s->ring);
+    state = AAUD_LOAD(&s->state); /* once: a stream may recover at any time */
+    if (aaud__inside_callback(s) || state == AAUD_STATE_RUNNING) return AAUD_ERR_STATE;
+    if (state == AAUD_STATE_DISCONNECTED) aaud_stop(s);
+    if (s->ring && s->cfg.dir != AAUD_PLAY) forget(s);
     if (s->br.active) aaud_resampler_reset(s->br.rs);
     s->br.fifo_at = s->br.fifo_n = 0;
     s->moved = s->hw = s->xruns = 0;
@@ -553,7 +562,9 @@ int aaud_read(aaud_stream *s, void *pcm, uint32_t frames, uint32_t *read_frames)
     if (!s || (!pcm && frames)) return AAUD_ERR_ARG;
     if (s->cfg.dir == AAUD_PLAY || !s->ring) return AAUD_ERR_STATE;
     gone = AAUD_LOAD(&s->state) == AAUD_STATE_DISCONNECTED && !aaud__recovering(s); /* before the read: nothing comes after it */
+    if (AAUD_SWAP(&s->reading, 1)) return AAUD_OK; /* all that there was is being thrown away */
     *read_frames = aaud_ring_read(s->ring, pcm, frames);
+    AAUD_STORE(&s->reading, 0);
     return gone && frames && !*read_frames ? AAUD_ERR_DISCONNECTED : AAUD_OK;
 }
 
@@ -611,7 +622,7 @@ int aaud_flush(aaud_stream *s) {
     if (!s) return AAUD_ERR_ARG;
     if (aaud__inside_callback(s) || !s->ring) return AAUD_ERR_STATE;
     if (s->cfg.dir != AAUD_PLAY) {
-        aaud__ring_drop(s->ring);
+        forget(s);
         return AAUD_OK;
     }
     if (AAUD_LOAD(&s->state) == AAUD_STATE_STOPPED) return aaud_ring_avail_read(s->ring) ? AAUD_ERR_STATE : AAUD_OK;

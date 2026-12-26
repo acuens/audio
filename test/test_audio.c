@@ -1333,6 +1333,73 @@ static void test_live_events(int recover) {
     CHECK(!aaud_close(l.s));
 }
 
+/* the samples' thread writes or reads all the time, and does not know when another one starts, stops and flushes */
+typedef struct rival {
+    aaud_stream *s;
+    float *pcm;
+    int play, hold, quit;
+    uint32_t laps;
+} rival;
+enum { ROOM = 8192, PART = ROOM / 4 };
+
+static void samples(void *arg) {
+    rival *r = (rival *)arg;
+    uint32_t n;
+    while (!AAUD_LOAD(&r->quit)) {
+        if (AAUD_LOAD(&r->hold)) aaud__sleep_ms(0);
+        else if (r->play) aaud_write(r->s, r->pcm, PART, &n);
+        else aaud_read(r->s, r->pcm, PART, &n);
+        AAUD_ADD(&r->laps, 1u);
+    }
+}
+
+/* until what the other thread was doing is done; how often there was something to read */
+static uint32_t lap(rival *r) {
+    uint32_t from = AAUD_LOAD(&r->laps), looks = 0, some = 0;
+    do {
+        some += aaud_avail(r->s) != 0;
+        if (++looks % 256 == 0) aaud__sleep_ms(0);
+    } while (AAUD_LOAD(&r->laps) - from < 2);
+    return some;
+}
+
+static void test_live_rivals(int dir) {
+    aaud_cfg c = null_cfg(dir);
+    aaud__thread t;
+    rival r;
+    uint32_t n, turn, wrong = 0;
+    memset(&r, 0, sizeof r);
+    c.flags |= AAUD_F_LOOPBACK_SILENCE;
+    c.channels = 8;
+    c.period_frames = PART;
+    c.buffer_frames = ROOM;
+    r.play = dir == AAUD_PLAY;
+    r.pcm = (float *)need(PART * 8 * sizeof(float));
+    CHECK(!aaud_open(&c, &r.s) && !aaud__thread_start(&t, samples, &r));
+    for (turn = 0; turn < 400; turn++) {
+        wrong += aaud_start(r.s) != 0;
+        n = lap(&r);
+        if (!r.play) wrong += n != 0; /* nothing was recorded since: there is nothing */
+        wrong += aaud_null_pump(r.s, ROOM) != 0;
+        if (!r.play) {
+            wrong += aaud_flush(r.s) || lap(&r);
+            wrong += aaud_null_pump(r.s, ROOM) || aaud_flush(r.s) || aaud_null_pump(r.s, ROOM);
+        } else {
+            wrong += aaud_stop(r.s) != 0;
+            AAUD_STORE(&r.hold, 1);
+            lap(&r);
+            wrong += aaud_start(r.s) || aaud_null_pump(r.s, ROOM) || aaud_avail(r.s) != ROOM; /* there was no more than fits */
+            AAUD_STORE(&r.hold, 0);
+        }
+        wrong += aaud_stop(r.s) != 0;
+    }
+    if (!CHECK(!wrong)) printf("direction %d: %u times\n", dir, (unsigned)wrong);
+    AAUD_STORE(&r.quit, 1);
+    aaud__thread_join(&t);
+    CHECK(!aaud_close(r.s));
+    free(r.pcm);
+}
+
 static void many(void *arg) { /* streams of its own, next to those of other threads */
     int i, dir = *(int *)arg % 3;
     for (i = 0; i < 6; i++) {
@@ -1357,6 +1424,8 @@ static void group_live(void) {
     test_live_silence();
     test_live_events(0);
     test_live_events(1);
+    test_live_rivals(AAUD_PLAY);
+    test_live_rivals(AAUD_LOOPBACK);
     for (i = 0; i < 6; i++) {
         id[i] = i;
         CHECK(!aaud__thread_start(t + i, many, id + i));
@@ -1535,13 +1604,16 @@ static void test_system_loopback(int silence) { CHECK(loopback_once(silence, 0) 
 
 #ifdef _WIN32
 /* a driver that gives times which cannot be: no hours of silence, and the clock does not go there */
-static void test_system_lies(void) {
-    static const uint64_t LIE[] = {3 * 3600 * (uint64_t)10000000, UINT64_MAX / 2, 0 - 3600 * (uint64_t)10000000};
+static void test_system_lies(int early) {
+    enum { S = 10000000 };
+    static const uint64_t LIE[2][3] = {{3 * 3600 * (uint64_t)S, UINT64_MAX / 2, 0 - 3600 * (uint64_t)S},
+                                       {0 - 31 * (uint64_t)S, 0 - 45 * (uint64_t)S, 0 - 80 * (uint64_t)S}}; /* before 0 */
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     aaud_stream *s = 0;
     aaud_clock_info k;
-    uint64_t t0;
-    uint32_t n, turn, i, wrong = 0;
+    uint64_t t0, t1;
+    uint32_t n, turn, wrong = 0;
+    fake_uptime(early ? 30000 : 0);
     fake_reset(FAKE_NICE);
     c.flags = AAUD_F_LOOPBACK_SILENCE;
     c.buffer_frames = 1 << 20;
@@ -1551,10 +1623,9 @@ static void test_system_lies(void) {
     for (turn = 0; turn < 3; turn++) {
         fake_play_music(0);
         aaud__sleep_ms(60);
-        fake_lie(LIE[turn]);
+        fake_lie(LIE[early][turn]);
         fake_play_music(1);
-        for (i = 0; i < 40; i++) {
-            aaud__sleep_ms(1);
+        for (t1 = aaud__now_ns(); aaud__now_ns() - t1 < 40000000u;) { /* a clock that is wrong is so until the next packet */
             aaud_clock(s, &k);
             wrong += k.monotonic_ns + SECOND < t0 || k.monotonic_ns > aaud__now_ns() + SECOND;
         }
@@ -1563,6 +1634,7 @@ static void test_system_lies(void) {
     /* without its time a packet is off by what the thread came late */
     CHECK(!wrong && n > 4800 && n <= (aaud__now_ns() - t0) / 1000000 * 48 + 4800);
     CHECK(!aaud_close(s) && !fake_open());
+    fake_uptime(0);
 }
 #endif
 
@@ -1654,14 +1726,15 @@ static void test_system_late(int dir) {
     CHECK(!aaud_close(s) && !fake_open());
 }
 
-/* a recording with its pauses that loses its device is as long as the time that went by */
-static void test_system_long(void) {
+/* a recording with its pauses is as long as the time that went by: also when it loses its device, and when what has piled
+ * up is read in pieces */
+static void test_system_long(int mood) {
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     log_ l;
     uint64_t t0, ms;
     uint32_t n;
     memset(&l, 0, sizeof l);
-    fake_reset(FAKE_NICE);
+    fake_reset(mood);
     c.flags = AAUD_F_LOOPBACK_SILENCE | AAUD_F_AUTO_RECOVER;
     c.buffer_frames = 1 << 20;
     c.on_event = on_event;
@@ -1670,8 +1743,16 @@ static void test_system_long(void) {
     t0 = aaud__now_ns();
     CHECK(!aaud_start(l.s));
     aaud__sleep_ms(100);
-    fake_unplug(0);
-    CHECK(soon(&l.event_count, 2));
+    if (mood == FAKE_PIECES) {
+        fake_play_music(1);
+        fake_hang(90);
+        aaud__sleep_ms(100);
+        fake_play_music(0);
+        aaud__sleep_ms(200); /* a pause that is swallowed must be longer than what a busy computer is granted below */
+    } else {
+        fake_unplug(0);
+        CHECK(soon(&l.event_count, 2));
+    }
     aaud__sleep_ms(150);
     do { /* a busy computer comes a little later */
         aaud__sleep_ms(1);
@@ -1693,12 +1774,14 @@ static void group_system(void) {
     test_system_loopback(0);
     test_system_loopback(1);
 #ifdef _WIN32
-    test_system_lies();
+    test_system_lies(0);
+    test_system_lies(1);
 #endif
     test_system_lost();
     test_system_late(AAUD_PLAY);
     test_system_late(AAUD_CAPTURE);
-    test_system_long();
+    test_system_long(FAKE_NICE);
+    test_system_long(FAKE_PIECES);
 }
 #endif
 

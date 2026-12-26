@@ -166,6 +166,7 @@ static void voice_take(voice *v, void *pcm, uint32_t frames) {
 #undef LoadLibraryExW /* windows.h says that these come from a DLL; aaud_win.c finds them by the pointers at the end */
 #undef GetProcAddress
 #undef FreeLibrary
+#undef QueryPerformanceCounter
 #include <windows.h>
 
 const char *const fake_id[3] = {"{0.0.0.00000000}.{speakers}", "{0.0.0.00000000}.{headphones \xC3\xA4}", "{0.0.1.00000000}.{microphone}"};
@@ -540,6 +541,18 @@ BOOL WINAPI aaud_test_unload(HMODULE h) {
     ADD(live, -1);
     return TRUE;
 }
+static uint64_t begun; /* what the counter showed when the computer started */
+BOOL WINAPI aaud_test_counter(LARGE_INTEGER *t) {
+    QueryPerformanceCounter(t);
+    t->QuadPart -= (LONGLONG)GET(begun);
+    return TRUE;
+}
+void fake_uptime(uint32_t ms) {
+    LARGE_INTEGER t, hz;
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&hz);
+    SET(begun, ms ? (uint64_t)t.QuadPart - (uint64_t)hz.QuadPart * ms / 1000 : 0);
+}
 FARPROC WINAPI aaud_test_proc(HMODULE h, LPCSTR name) {
     static const struct {
         const char *name;
@@ -555,6 +568,7 @@ FARPROC WINAPI aaud_test_proc(HMODULE h, LPCSTR name) {
 void *__imp_aaud_test_load = (void *)(uintptr_t)aaud_test_load;
 void *__imp_aaud_test_unload = (void *)(uintptr_t)aaud_test_unload;
 void *__imp_aaud_test_proc = (void *)(uintptr_t)aaud_test_proc;
+void *__imp_aaud_test_counter = (void *)(uintptr_t)aaud_test_counter;
 
 #else
 /* ---------------------------------------------------------------- libasound.so.2 */
@@ -568,6 +582,7 @@ const char *const fake_id[3] = {"default", "hw:CARD=Phones", "hw:CARD=Mic"};
 typedef struct snd_pcm {
     voice v;
     uint32_t threshold; /* it starts by itself when so much is written */
+    int given; /* FAKE_PIECES: a piece since the last wait */
 } snd_pcm;
 typedef struct params {
     int fmt;
@@ -705,10 +720,11 @@ static long pcm_avail(snd_pcm *p) {
 }
 static int pcm_wait(snd_pcm *p, int ms) {
     long n;
+    p->given = 0;
     for (;;) {
         n = pcm_avail(p);
         if (n < 0) return (int)n;
-        if (n >= (long)p->v.period) return 1;
+        if (n >= (long)p->v.period || (n && GET(mood) == FAKE_PIECES)) return 1;
         if (ms-- <= 0) return 0;
         aaud__sleep_ms(1);
     }
@@ -733,7 +749,11 @@ static long pcm_readi(snd_pcm *p, void *pcm, unsigned long frames) {
     long there = pcm_avail(p);
     if (there < 0) return there;
     if (!p->v.side_in || !frames) return -EINVAL;
-    if (!there) return -EAGAIN;
+    if (!there || p->given) return -EAGAIN;
+    if (GET(mood) == FAKE_PIECES) {
+        p->given = 1;
+        if (there > (long)p->v.period / 10) there = (long)p->v.period / 10;
+    }
     if (frames > (unsigned long)there) frames = (unsigned long)there;
     voice_take(&p->v, pcm, (uint32_t)frames);
     return (long)frames;

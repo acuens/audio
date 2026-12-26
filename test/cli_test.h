@@ -349,6 +349,9 @@ static void test_words(void) {
     CHECK(run("devices", "--json", "--json", (char *)0) == 2 && json("false") && run("--json", "--json", (char *)0) == 2 && json("false"));
     CHECK(run("tone", "--freq", "--json", (char *)0) == 2 && !said[0] && complained[0] && run("tone", "--out", "--json", "--duration", "0", (char *)0) == 2 && !said[0] && complained[0]);
     CHECK(run("--version", "--", "--json", (char *)0) == 2 && !said[0] && complained[0]);
+    CHECK(run("--", "--json", (char *)0) == 2 && !said[0] && strstr(complained, "no such command: --"));
+    CHECK(run("--version", "extra", "--json", (char *)0) == 2 && json("false") && strstr(said, "many: extra\"") && run("--json", "--help", "extra", (char *)0) == 2 && json("false") && strstr(said, "many: extra\""));
+    CHECK(run("--selftest", "--json", "extra", "more", (char *)0) == 2 && json("false") && strstr(said, "many: extra\"") && run("--help", "extra", "more", (char *)0) == 2 && strstr(complained, "many: extra"));
     CHECK(run("--version", (char *)0) == 0 && !strcmp(said, "acuens-audio " AAUD_VERSION "\n") && !complained[0]);
     CHECK(run("--version", "--json", (char *)0) == 0 && json("true") && run("--json", "--version", (char *)0) == 0 && json("true"));
     CHECK(run("--help", (char *)0) == 0 && strstr(said, "\n  devices ") && strstr(said, "\n  play ") && strstr(said, "\n  record ") && strstr(said, "\n  tone "));

@@ -271,7 +271,7 @@ static size_t option_of(int command, const char *name) {
 /* --json among the options: not as the value of another one, not after --. Before parse, whose complaints need it. */
 static int wants_json(int argc, char **argv, int command) {
     int i;
-    for (i = 2; i < argc && strcmp(argv[i], "--") != 0; i++) {
+    for (i = 1; i < argc && strcmp(argv[i], "--") != 0; i++) {
         size_t at = option_of(command, argv[i]);
         if (!strcmp(argv[i], "--json")) return 1;
         i += at < OPTION_COUNT && OPTIONS[at].kind != 'f';
@@ -970,7 +970,8 @@ static int run_all(int argc, char **argv) {
     r.json |= wants_json(argc, argv, k < sizeof COMMANDS / sizeof *COMMANDS ? COMMANDS[k].command : 0);
     if (!strcmp(argv[1], "--help") || !strcmp(argv[1], "--version") || !strcmp(argv[1], "--selftest")) {
         r.command = argv[1] + 2;
-        if (argc > 3 - lead || (argc == 3 && strcmp(argv[2], "--json") != 0)) return fail(&r, 2, AAUD_ERR_ARG, "one argument too many", argv[argc - 1]);
+        k = 2 + (!lead && argc > 2 && !strcmp(argv[2], "--json"));
+        if ((size_t)argc > k) return fail(&r, 2, AAUD_ERR_ARG, "one argument too many", argv[k]);
         if (argv[1][2] == 's') return run_selftest(&r);
         if (r.json) key_bool(&r, "ok", 1);
         else if (argv[1][2] == 'h') adds(&r.out, HELP);
