@@ -62,7 +62,7 @@ typedef struct alsa {
     error_handler (*set_local)(error_handler); /* may be missing */
 } alsa;
 
-typedef struct span { /* of a recording, not yet read: what one look has found */
+typedef struct span { /* of a recording, not yet delivered: what one look has found */
     sframes frames;
     uint64_t first; /* the time of its first frame */
 } span;
@@ -73,12 +73,12 @@ typedef struct card {
     aaud__thread thread;
     int threaded;
     snd_pcm *pcm; /* NULL after a disconnection */
-    uint32_t chunk; /* frames in block */
-    uint8_t *block;
-    uint32_t left, left_at; /* rendered and not yet taken */
+    uint32_t chunk; /* most frames that are rendered at once */
+    uint8_t *block; /* for a recording it has room for all that waits in the card */
+    uint32_t left, left_at; /* in block: rendered and not yet taken, or read and not yet delivered */
     int started;
     aaud__gap gap;
-    sframes room, waiting; /* its buffer; the frames of all spans */
+    sframes room, waiting; /* its buffer; the frames of all spans that are not in block */
     span wait[SPANS];
     int spans;
     uint64_t period;
@@ -240,7 +240,7 @@ static int open_pcm(aaud_stream *s, card *k, const char *id) {
         aaud_free(k->block);
         k->period = aaud__scale(period, 1000000000u, rate);
         k->chunk = c->period_frames;
-        k->block = (uint8_t *)aaud__calloc(k->chunk, s->br.dev_bytes);
+        k->block = (uint8_t *)aaud__calloc(side == RECORDING && buffer > k->chunk ? buffer : k->chunk, s->br.dev_bytes);
         if (!k->block) rc = AAUD_ERR_NOMEM;
     }
     k->left = k->left_at = 0;
@@ -314,21 +314,25 @@ static uint64_t frames_ns(const card *k, sframes n) { return aaud__scale((uint64
 /* ALSA gives no times, and a read may give less than there is. What has come since the last look is a span with a time, as
  * a packet of WASAPI is: a pause stays between the frames that it was between, however late they are read. When a look has
  * seen that nothing more came for a period, there was a pause, and the new has come now. Else it follows what came before,
- * also when it seems to be later, for this thread may be late. That is in doubt, and is not read, until the next look with
- * news: when the music goes on, the late one was its beginning. */
+ * also when it seems to be later, for this thread may be late. That is in doubt, and is not delivered, until the next look
+ * with news: when the music goes on at once, the late one was its beginning. Cards may be late, too, by 1/4 of a period. */
 static void arrive(card *k, sframes there, uint64_t now) {
     sframes fresh;
     if (there > k->room) there = k->room; /* the card is mistaken */
-    if (there < k->waiting) k->waiting = k->spans = k->doubt = 0; /* it began anew */
+    if (there < k->waiting) { /* it began anew: only what is in block is still there */
+        k->waiting = k->doubt = 0;
+        k->wait[0].frames = k->left;
+        k->spans = k->left > 0;
+    }
     fresh = there - k->waiting;
     if (fresh) {
         uint64_t length = frames_ns(k, fresh);
-        if (k->seen + (length < k->period ? length : k->period) <= k->looked) {
-            k->until = now;
-        } else if (k->doubt) {
+        if (k->doubt && now <= k->seen + (length > k->period ? length : k->period) + k->period / 4) {
             span *last = k->wait + k->spans - 1;
             k->until = now;
             last->first = now - length - frames_ns(k, last->frames);
+        } else if (k->seen + (length < k->period ? length : k->period) <= k->looked) {
+            k->until = now;
         } else {
             k->until += length + length / 256; /* the card may be slow */
             if (k->until > now) k->until = now;
@@ -351,22 +355,23 @@ static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t asked, u
     span *head = k->wait;
     arrive(k, there, now);
     while (k->spans) {
-        sframes n;
-        if (k->doubt && k->spans == 1) {
-            if (fill && asked < k->seen + k->period && k->waiting * 2 <= k->room) {
-                aaud__sleep_ms(2); /* pcm_wait does not wait while there is something */
-                break;
-            }
-            k->doubt = 0; /* no music after it, or no room to wait for it */
+        sframes n = head->frames - (sframes)k->left;
+        if (n) n = k->a.pcm_readi(k->pcm, k->block + (size_t)k->left * s->br.dev_bytes, (uframes)n);
+        if (n < 0 && n != -EAGAIN) return n;
+        if (n > 0) {
+            k->left += (uint32_t)n;
+            k->waiting -= n;
         }
-        n = k->a.pcm_readi(k->pcm, k->block, head->frames < (sframes)k->chunk ? (uframes)head->frames : k->chunk);
-        if (n == -EAGAIN || !n) break;
-        if (n < 0) return n;
-        if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, head->first, (uint32_t)n));
-        aaud__capture(s, k->block, (uint32_t)n);
-        head->first += frames_ns(k, n);
-        head->frames -= n;
-        k->waiting -= n;
+        if (k->doubt && k->spans == 1) {
+            if (fill && asked < k->seen + k->period + k->period / 4) break;
+            k->doubt = 0; /* no music after it */
+        }
+        if (!k->left) break;
+        if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, head->first, k->left));
+        aaud__capture(s, k->block, k->left);
+        head->first += frames_ns(k, (sframes)k->left);
+        head->frames -= (sframes)k->left;
+        k->left = 0;
         if (!head->frames) memmove(head, head + 1, (size_t)--k->spans * sizeof *head);
         some = 1;
     }

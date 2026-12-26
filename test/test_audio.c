@@ -1812,7 +1812,7 @@ static void test_system_away(void) {
 /* What has piled up is read in pieces, by a thread that is late once more, from a card that is stuck for a while: the music
  * comes without a hole, and the pauses are between the pieces of music that they were between, also when the next has begun
  * before the last is read. The script: + and - begin and end the music, w waits, h hangs in the next call and a in the next
- * answer of ALSA what there is, m changes the mood. 1 when all is as it should be. */
+ * answer of ALSA what there is, l lies about it, m changes the mood. 1 when all is as it should be. */
 static int pauses_once(int mood, uint32_t rate, uint32_t period, const char *script, int last) {
     enum { MOST = 192000 };
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
@@ -1840,6 +1840,7 @@ static int pauses_once(int mood, uint32_t rate, uint32_t period, const char *scr
         else if (what == 'h') fake_hang(much);
         else if (what == 'a') fake_hang_there(much);
         else if (what == 'm') fake_mood((int)much);
+        else if (what == 'l') fake_lie(much);
     }
     ms = (aaud__now_ns() - t0) / 1000000;
     CHECK(!aaud_read(s, x, MOST, &n));
@@ -1874,6 +1875,9 @@ static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would
                {FAKE_NICE, 48000, 0, "w88 + w50 - w27 a75 w50 + w27 - w200"}, /* a long answer that there is nothing, until the next is there */
                {FAKE_NICE, 48000, 0, "w88 + w50 - w17 m8 h75 w38 + w65 m0 w80 - w250"}, /* late after a pause, of which it knows nothing yet: */
                {FAKE_PIECES, 48000, 0, "w88 + w30 - w30 + h55 w75 - w280"}, /* with no music left to read, and with the last of it */
+               {FAKE_NICE, 48000, 0, "w88 + w50 - w17 h151 w25 + w170 - w250"}, /* the card is full */
+               {FAKE_NICE, 48000, 0, "w100 + w48 - w17 h55 w20 + w56 l240 w100 - w250"}, /* what comes next comes in two parts */
+               {FAKE_NICE, 48000, 0, "w88 + w41 h58 w9 - w54 h48 w5 + w75 - w250"}, /* late twice: with the end, and with the next beginning */
                {FAKE_NICE, 48000, 0, "w100 + w80 - " SHORT SHORT SHORT SHORT "w200"}, /* one period, or two, without music */
                {FAKE_STUBBORN, 44100, 441, "w67 " SHORT SHORT SHORT SHORT SHORT SHORT SHORT SHORT "w160"}};
 #undef ROUND
