@@ -29,7 +29,7 @@ typedef struct voice { /* an open device */
     uint64_t place[PACKETS]; /* the time, in frames since Start, of each packet that waits to be taken */
 } voice;
 
-static int mood, opened, live, hang;
+static int mood, opened, live, hang, hang_there;
 static uint64_t switches[32]; /* the times at which the music began or stopped */
 static int switched;
 static int gone[3], generation[3];
@@ -47,6 +47,7 @@ void fake_reset(int how) {
     SET(switched, 0);
     SET(opened, 0);
     SET(hang, 0);
+    SET(hang_there, 0);
     music_epoch = aaud__now_ns();
     for (i = 0; i < 3; i++) SET(gone[i], 0);
     for (i = 0; i < 2; i++) {
@@ -74,6 +75,7 @@ static int music_at(uint64_t ns) { /* whenever somebody comes to ask */
     return n % 2;
 }
 void fake_hang(uint32_t ms) { SET(hang, (int)ms); }
+void fake_hang_there(uint32_t ms) { SET(hang_there, (int)ms); }
 int fake_open(void) { return GET(live); }
 int fake_calls(void) { return GET(opened); }
 
@@ -721,7 +723,10 @@ static long pcm_avail(snd_pcm *p) {
 static long lie;
 void fake_lie(uint64_t frames) { SET(lie, (long)frames); }
 static long pcm_avail_update(snd_pcm *p) {
-    long n = pcm_avail(p);
+    long n;
+    int ms = __atomic_exchange_n(&hang_there, 0, __ATOMIC_ACQ_REL);
+    if (ms) aaud__sleep_ms((uint32_t)ms);
+    n = pcm_avail(p);
     return n < 0 ? n : n + __atomic_exchange_n(&lie, 0, __ATOMIC_ACQ_REL);
 }
 static int pcm_wait(snd_pcm *p, int ms) {

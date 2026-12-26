@@ -211,7 +211,7 @@ uint32_t aaud__gap_packet(aaud__gap *g, uint64_t first_ns, uint32_t frames) {
         first_ns = g->end_ns;
         off = most = g->slip = 0;
     }
-    if (g->idle || off > g->slip + (int64_t)(g->hold_ns / 2)) {
+    if (g->idle || off > g->slip + (int64_t)(g->hold_ns / 8 * 3)) { /* less than a packet, where hold is two: one is missing */
         fill = gap_fill(g, first_ns);
         g->slip = (int64_t)(first_ns - g->end_ns);
     } else {

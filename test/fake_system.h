@@ -41,6 +41,7 @@ void fake_unplug(int which); /* output 0 or 1, or the microphone, 2, is gone: ev
 void fake_replug(int which);
 void fake_play_music(int on); /* another program plays, or stops to: a sawtooth of 1000 frames from 0 to 0.5 */
 void fake_hang(uint32_t ms); /* the devices run on while the next call into the system takes so long */
+void fake_hang_there(uint32_t ms); /* the same, for the next question to ALSA how much is there */
 void fake_lie(uint64_t how); /* what the time of the next recorded packet is wrong by, in 100 ns; for ALSA: how many frames too
                               * many the card says it has, once */
 #ifdef _WIN32

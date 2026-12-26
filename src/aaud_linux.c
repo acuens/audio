@@ -62,7 +62,7 @@ typedef struct alsa {
     error_handler (*set_local)(error_handler); /* may be missing */
 } alsa;
 
-typedef struct span { /* of a recording, not yet read: it came without a pause */
+typedef struct span { /* of a recording, not yet read: what one look has found */
     sframes frames;
     uint64_t first; /* the time of its first frame */
 } span;
@@ -81,7 +81,9 @@ typedef struct card {
     sframes room, waiting; /* its buffer; the frames of all spans */
     span wait[SPANS];
     int spans;
-    uint64_t until, looked; /* when the last frame came; the last look */
+    uint64_t period;
+    uint64_t until, seen, looked; /* when the last frame came; the last look that found one, and the last of all */
+    int doubt; /* the last span seems to have come later than until */
 } card;
 
 /* ALSA writes to stderr what it does not like; a library has no business there */
@@ -236,6 +238,7 @@ static int open_pcm(aaud_stream *s, card *k, const char *id) {
     rc = rc < 0 ? code(rc) : aaud__bridge_set(s, fmt, rate, channels);
     if (!rc) {
         aaud_free(k->block);
+        k->period = aaud__scale(period, 1000000000u, rate);
         k->chunk = c->period_frames;
         k->block = (uint8_t *)aaud__calloc(k->chunk, s->br.dev_bytes);
         if (!k->block) rc = AAUD_ERR_NOMEM;
@@ -306,50 +309,63 @@ static sframes play_on(aaud_stream *s, card *k, sframes room) {
     return 0;
 }
 
-/* A read may give less than there is, so what waits is known by its spans: a pause stays between the frames that it was
- * between. What is new follows the last that came, for this thread may be late, unless the last look would have seen it
- * then: that was a pause, and the new has come now. */
-static void arrive(card *k, sframes there, uint64_t now, uint32_t rate) {
+static uint64_t frames_ns(const card *k, sframes n) { return aaud__scale((uint64_t)n, 1000000000u, k->gap.rate); }
+
+/* ALSA gives no times, and a read may give less than there is. What has come since the last look is a span with a time, as
+ * a packet of WASAPI is: a pause stays between the frames that it was between, however late they are read. When a look has
+ * seen that nothing more came for a period, there was a pause, and the new has come now. Else it follows what came before,
+ * also when it seems to be later, for this thread may be late. That is in doubt until the next look with news: when the
+ * music goes on, the late one was its beginning. */
+static void arrive(card *k, sframes there, uint64_t asked, uint64_t now) {
     sframes fresh;
-    int apart;
     if (there > k->room) there = k->room; /* the card is mistaken */
     if (there < k->waiting) k->waiting = k->spans = 0; /* it began anew */
     fresh = there - k->waiting;
     if (fresh) {
-        uint64_t length = aaud__scale((uint64_t)fresh, 1000000000u, rate);
-        k->until += length;
-        apart = k->until < k->looked;
-        if (apart) k->until = k->looked - k->until > k->gap.hold_ns / 2 ? now : k->looked;
-        if (k->until > now) k->until = now;
-        if (!k->spans || (apart && k->spans < SPANS)) {
+        uint64_t length = frames_ns(k, fresh);
+        if (k->seen + (length < k->period ? length : k->period) <= k->looked) {
+            k->until = now;
+        } else if (k->doubt && k->spans > 1) { /* nothing of the late one is read yet */
+            span *last = k->wait + k->spans - 1;
+            k->until = now;
+            last->first = now - length - frames_ns(k, last->frames);
+        } else {
+            k->until += length + length / 256; /* the card may be slow */
+            if (k->until > now) k->until = now;
+        }
+        k->doubt = k->until < now && now > k->seen + length + k->gap.hold_ns / 2;
+        k->seen = now;
+        if (k->spans < SPANS) {
             k->wait[k->spans].frames = 0;
             k->wait[k->spans++].first = k->until - length; /* also before 0: aaud__gap knows */
         }
         k->wait[k->spans - 1].frames += fresh;
         k->waiting = there;
     }
-    k->looked = now;
+    k->looked = asked;
 }
 
-static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
+/* asked: the time before the question what is there, and now: after it. The thread may have slept in between. */
+static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t asked, uint64_t now) {
     int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE), some = 0;
-    uint32_t rate = s->br.dev_rate;
     span *head = k->wait;
-    arrive(k, there, now, rate);
+    arrive(k, there, asked, now);
     while (k->spans) {
         sframes n = k->a.pcm_readi(k->pcm, k->block, head->frames < (sframes)k->chunk ? (uframes)head->frames : k->chunk);
         if (n == -EAGAIN || !n) break;
         if (n < 0) return n;
         if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, head->first, (uint32_t)n));
         aaud__capture(s, k->block, (uint32_t)n);
-        head->first += aaud__scale((uint64_t)n, 1000000000u, rate);
+        head->first += frames_ns(k, n);
         head->frames -= n;
         k->waiting -= n;
         if (!head->frames) memmove(head, head + 1, (size_t)--k->spans * sizeof *head);
         some = 1;
     }
-    /* no silence before what waits, unless it has been there for a second: then it is none */
-    if (!some) aaud__quiet(s, &k->gap, k->spans && now - head->first < 1000000000u ? head->first : now);
+    /* No silence while the music may go on, nor after the question, nor before what waits, unless that has been there for a
+     * second: then it is none. */
+    if (!some && asked > k->seen + k->gap.hold_ns)
+        aaud__quiet(s, &k->gap, k->spans && asked - head->first < 1000000000u ? head->first : asked);
     return 0;
 }
 
@@ -357,11 +373,11 @@ static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
 static int turn(aaud_stream *s, card *k) {
     const alsa *a = &k->a;
     sframes n = 0, late = 0;
-    uint64_t now;
+    uint64_t asked;
     if (k->started) n = a->pcm_wait(k->pcm, s->cfg.dir == AAUD_LOOPBACK ? 10 : 50); /* only who looks sees a pause */
-    now = aaud__now_ns(); /* before the question: there is no silence yet for the time after it */
+    asked = aaud__now_ns();
     if (n >= 0) n = a->pcm_avail_update(k->pcm);
-    if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0, now);
+    if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0, asked, aaud__now_ns());
     if (n >= 0 && !k->started) {
         n = a->pcm_start(k->pcm);
         if (n == -EBADFD) n = 0; /* it began by itself when its buffer was full */
@@ -382,6 +398,8 @@ static void begin_gap(aaud_stream *s, card *k, uint64_t from) {
     uint32_t rate = s->br.dev_rate, hold = 2 * s->cfg.period_frames;
     if (hold > rate) hold = rate;
     aaud__gap_start(&k->gap, from, rate, hold < rate / 20 ? rate / 20 : hold);
+    k->waiting = k->spans = k->doubt = 0;
+    k->until = k->seen = k->looked = 0;
 }
 
 static void linux_thread(void *arg) {

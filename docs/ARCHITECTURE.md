@@ -81,9 +81,11 @@ a device to look after; the rest follows. A time more than a day away is a mista
 filled, and it goes on from there.
 
 ALSA gives no times, and a read may give less than there is. The backend looks every 10 ms, as that of WASAPI does, and
-keeps the time at which frames came until they are read. New frames follow those before them, for the thread may be late;
-when the last look would have seen them then, there was a pause, and it stays between them however late they are read. A
-pause that begins and ends while the thread is late cannot be told from one after it: its length is kept, not its place.
+what it finds new gets a time, which it keeps until it is read. When the last look would have seen it but for a pause, it
+has come now; else it follows what came before it, for the thread may be late. Whether it was late or there was a pause,
+the next look tells: when the music goes on, the pause was before what came late. So a pause stays between the frames that
+it was between, however late they are read. One that begins and ends while the thread is late cannot be told from one
+after it: its length is kept, not its place.
 
 ## Devices that go away
 

@@ -240,6 +240,12 @@ static void test_remix(void) {
             if (a == b) CHECK(!memcmp(x, y, N * a * sizeof(float)));
         }
     }
+    x[0] = z[0] = NOT_A_NUMBER;
+    x[1] = z[1] = INFINITE;
+    x[2] = z[2] = -INFINITE;
+    x[3] = z[3] = 0.25f;
+    CHECK(!aaud_remix(x, 2, y, 2, 2) && y[0] == 0.0f && y[1] == 1.0f && y[2] == -1.0f && y[3] == 0.25f); /* as with every other matrix */
+    CHECK(!aaud_remix(z, 1, z, 1, 4) && !memcmp(y, z, 4 * sizeof(float)));
     for (i = 0; i < 8; i++) x[i] = (float)(1 << i) / 256;
     CHECK(!aaud_remix(x, 1, y, 2, 1) && y[0] == x[0] && y[1] == x[0]);
     CHECK(!aaud_remix(x, 1, y, 8, 1) && y[0] == x[0] && y[1] == x[0] && y[2] == 0 && y[3] == 0 && y[4] == 0 && y[7] == 0);
@@ -951,12 +957,15 @@ static void group_gap(void) {
     /* pauses that are shorter than packets jitter: together they are as long as they were */
     start = now;
     aaud__gap_start(&g, now, 48000, 1440);
-    for (total = 0, turn = 0; turn < 1000; turn++, now += SECOND / 1000 * 24) {
+    for (total = 0, turn = 0; turn < 1000; turn++, now += SECOND / 1000 * 21) {
         total += aaud__gap_packet(&g, now, 480) + 480;
-        wrong += total > (turn * 24 + 10) * 48 || total + 900 < (turn * 24 + 10) * 48;
-        wrong += aaud__gap_idle(&g, now + SECOND / 1000 * 23) != 0;
+        wrong += total > (turn * 21 + 10) * 48 || total + 900 < (turn * 21 + 10) * 48;
+        wrong += aaud__gap_idle(&g, now + SECOND / 1000 * 20) != 0;
     }
-    CHECK(!wrong && total + gap_all(&g, now + SECOND) + 1440 == 25000 * 48);
+    CHECK(!wrong && total + gap_all(&g, now + SECOND) + 1440 == 22000 * 48);
+    /* one packet is missing, where hold is two: that is a pause, also when the next is early; one that is late is none */
+    aaud__gap_start(&g, now, 48000, 2400);
+    CHECK(!aaud__gap_packet(&g, now, 1200) && aaud__gap_packet(&g, now + SECOND / 1000 * 48, 1200) == 23 * 48 && !aaud__gap_packet(&g, now + SECOND / 1000 * 91, 1200));
     /* time that stands still or goes back does no harm */
     CHECK(!aaud__gap_idle(&g, 0) && !aaud__gap_packet(&g, 1, 441) && !aaud__gap_packet(&g, 0, 441));
     /* a computer that runs for two seconds and gets a packet of ten: it began before 0, which is no silence */
@@ -1802,41 +1811,36 @@ static void test_system_away(void) {
 
 /* What has piled up is read in pieces, by a thread that is late once more, from a card that is stuck for a while: the music
  * comes without a hole, and the pauses are between the pieces of music that they were between, also when the next has begun
- * before the last is read. 1 when all is as it should be; a computer that is busy may need another try. */
-static int pieces_once(int last) {
-    enum { ROUNDS = 3, MOST = 192000 };
+ * before the last is read. The script: + and - begin and end the music, w waits, h hangs in the next call and a in the next
+ * answer of ALSA what there is, m changes the mood. 1 when all is as it should be. */
+static int pauses_once(int mood, uint32_t rate, uint32_t period, const char *script, int last) {
+    enum { MOST = 192000 };
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     aaud_stream *s = 0;
     float *x = (float *)need(MOST * sizeof(float));
     uint64_t t0, ms;
-    uint32_t n, i, starts = 0, torn = 0, quiet = 0;
-    int turn, good, was = 0;
-    fake_reset(FAKE_PIECES);
+    uint32_t n, i, pieces = 0, starts = 0, torn = 0, quiet = 0, khz = rate / 1000;
+    const char *p = script;
+    int good, was = 0;
+    fake_reset(mood);
     c.flags = AAUD_F_LOOPBACK_SILENCE;
+    c.rate = rate;
     c.channels = 1;
+    if (period) c.period_frames = period;
     c.buffer_frames = MOST;
     CHECK(!aaud_open(&c, &s));
     t0 = aaud__now_ns();
     CHECK(!aaud_start(s));
-    for (turn = 0; turn < ROUNDS; turn++) { /* no pause of 125 or 250 ms: the music would look as if there had been none */
-        aaud__sleep_ms(100);
-        fake_play_music(1);
-        fake_hang(90);
-        aaud__sleep_ms(100);
-        fake_play_music(0);
-        aaud__sleep_ms(80);
-        fake_play_music(1);
-        aaud__sleep_ms(80);
-        fake_play_music(0);
-        aaud__sleep_ms(30);
-        fake_hang(60);
-        aaud__sleep_ms(70);
-        fake_mood(FAKE_STUCK);
-        aaud__sleep_ms(80);
-        fake_mood(FAKE_PIECES);
-        aaud__sleep_ms(30);
+    while (*p) {
+        char what = *p++;
+        uint32_t much = 0;
+        while (*p >= '0' && *p <= '9') much = much * 10 + (uint32_t)(*p++ - '0');
+        if (what == '+' || what == '-') fake_play_music(what == '+'), pieces += what == '+';
+        else if (what == 'w') aaud__sleep_ms(much);
+        else if (what == 'h') fake_hang(much);
+        else if (what == 'a') fake_hang_there(much);
+        else if (what == 'm') fake_mood((int)much);
     }
-    aaud__sleep_ms(250);
     ms = (aaud__now_ns() - t0) / 1000000;
     CHECK(!aaud_read(s, x, MOST, &n));
     for (i = 0; i < n; i++) {
@@ -1850,11 +1854,33 @@ static int pieces_once(int last) {
         was = at;
         quiet = 0;
     }
-    good = n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48 && starts == 2 * ROUNDS && !torn;
-    if (!good && last) printf("%u frames in %u ms, music began %u times and is torn %u times\n", (unsigned)n, (unsigned)ms, (unsigned)starts, (unsigned)torn);
+    good = n <= ms * rate / 1000 + 10 * khz && n + 120 * khz >= ms * khz && starts == pieces && !torn;
+    if (!good && last) printf("%s: %u frames in %u ms, music began %u times and is torn %u times\n", script, (unsigned)n, (unsigned)ms, (unsigned)starts, (unsigned)torn);
     CHECK(!aaud_close(s) && !fake_open());
     free(x);
     return good;
+}
+
+static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would look as if there had been none */
+#define ROUND "w100 + h90 w100 - w80 + w80 - w30 h60 w70 m8 w80 m7 w30 " /* 7: FAKE_PIECES, 8: FAKE_STUCK */
+#define SHORT "w33 + w50 - "
+    static const struct {
+        int mood;
+        uint32_t rate, period;
+        const char *script;
+    } ALL[] = {{FAKE_PIECES, 48000, 0, ROUND ROUND ROUND "w250"},
+               {FAKE_PIECES, 48000, 0, "w100 + w50 - w50 + h55 w75 - w280"}, /* late, while the music before the pause still waits */
+               {FAKE_NICE, 48000, 0, "w100 + w55 - w55 + a65 w100 - w200"}, /* two periods or more come while ALSA answers */
+               {FAKE_NICE, 48000, 0, "w100 + w80 - " SHORT SHORT SHORT SHORT "w200"}, /* one period, or two, without music */
+               {FAKE_STUBBORN, 44100, 441, "w67 " SHORT SHORT SHORT SHORT SHORT SHORT SHORT SHORT "w160"}};
+#undef ROUND
+#undef SHORT
+    size_t i;
+    int turn, good;
+    for (i = 0; i < sizeof ALL / sizeof *ALL; i++) { /* a computer that is busy may need another try */
+        for (turn = good = 0; turn < 3 && !good; turn++) good = pauses_once(ALL[i].mood, ALL[i].rate, ALL[i].period, ALL[i].script, turn == 2);
+        CHECK(good);
+    }
 }
 
 static void group_system(void) {
@@ -1875,7 +1901,7 @@ static void group_system(void) {
     test_system_late(AAUD_PLAY);
     test_system_late(AAUD_CAPTURE);
     test_system_away();
-    CHECK(pieces_once(0) || pieces_once(0) || pieces_once(1));
+    test_system_pauses();
 }
 #endif
 

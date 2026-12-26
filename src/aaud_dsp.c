@@ -149,7 +149,7 @@ int aaud_remix(const float *src, uint32_t src_ch, float *dst, uint32_t dst_ch, s
         return AAUD_ERR_ARG;
     if (!frames) return AAUD_OK;
     if (src_ch == dst_ch) {
-        aaud__move(dst, src, frames * src_ch * sizeof(float));
+        for (i = 0; i < frames * src_ch; i++) dst[i] = aaud__finite(src[i]);
         return AAUD_OK;
     }
     matrix(src_ch, dst_ch, gain);
