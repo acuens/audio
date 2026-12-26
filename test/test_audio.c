@@ -1760,7 +1760,8 @@ static void test_system_late(int dir) {
     CHECK(!aaud_close(s) && !fake_open());
 }
 
-/* A recording with its pauses is as long as the time that went by: also while its device is away. */
+/* A recording with its pauses is as long as the time that went by: also while its device is away, and when it never gives
+ * the last that it says it has. */
 static void test_system_away(void) {
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     log_ l;
@@ -1785,7 +1786,11 @@ static void test_system_away(void) {
     CHECK(i < 5000 && AAUD_LOAD(&l.event_count) == 1);
     fake_replug(1);
     CHECK(soon(&l.event_count, 2));
-    aaud__sleep_ms(150);
+    fake_mood(FAKE_STUCK);
+    fake_play_music(1);
+    aaud__sleep_ms(60);
+    fake_play_music(0);
+    aaud__sleep_ms(250);
     do { /* a busy computer comes a little later */
         aaud__sleep_ms(1);
         n = aaud_avail(l.s);
@@ -1795,16 +1800,17 @@ static void test_system_away(void) {
     CHECK(!aaud_close(l.s) && !fake_open());
 }
 
-/* What has piled up is read in pieces, and once more too late: the music comes without a hole, and the pauses are as long
- * as they were. 1 when all is as it should be; a computer that is busy may need another try. */
+/* What has piled up is read in pieces, by a thread that is late once more, from a card that is stuck for a while: the music
+ * comes without a hole, and the pauses are between the pieces of music that they were between, also when the next has begun
+ * before the last is read. 1 when all is as it should be; a computer that is busy may need another try. */
 static int pieces_once(int last) {
     enum { ROUNDS = 3, MOST = 192000 };
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     aaud_stream *s = 0;
     float *x = (float *)need(MOST * sizeof(float));
     uint64_t t0, ms;
-    uint32_t n, i, starts = 0;
-    int turn, good;
+    uint32_t n, i, starts = 0, torn = 0, quiet = 0;
+    int turn, good, was = 0;
     fake_reset(FAKE_PIECES);
     c.flags = AAUD_F_LOOPBACK_SILENCE;
     c.channels = 1;
@@ -1812,22 +1818,40 @@ static int pieces_once(int last) {
     CHECK(!aaud_open(&c, &s));
     t0 = aaud__now_ns();
     CHECK(!aaud_start(s));
-    for (turn = 0; turn < ROUNDS; turn++) {
+    for (turn = 0; turn < ROUNDS; turn++) { /* no pause of 125 or 250 ms: the music would look as if there had been none */
         aaud__sleep_ms(100);
         fake_play_music(1);
         fake_hang(90);
         aaud__sleep_ms(100);
         fake_play_music(0);
+        aaud__sleep_ms(80);
+        fake_play_music(1);
+        aaud__sleep_ms(80);
+        fake_play_music(0);
         aaud__sleep_ms(30);
         fake_hang(60);
-        aaud__sleep_ms(120);
+        aaud__sleep_ms(70);
+        fake_mood(FAKE_STUCK);
+        aaud__sleep_ms(80);
+        fake_mood(FAKE_PIECES);
+        aaud__sleep_ms(30);
     }
-    aaud__sleep_ms(150);
+    aaud__sleep_ms(250);
     ms = (aaud__now_ns() - t0) / 1000000;
     CHECK(!aaud_read(s, x, MOST, &n));
-    for (i = 2; i < n; i++) starts += x[i] != 0 && x[i - 1] == 0 && x[i - 2] == 0; /* the music itself is 0 once in 1000 frames */
-    good = n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48 && starts == ROUNDS;
-    if (!good && last) printf("%u frames in %u ms, and music began %u times\n", (unsigned)n, (unsigned)ms, (unsigned)starts);
+    for (i = 0; i < n; i++) {
+        int at = (int)((double)x[i] * 2000 + 0.5), step = (at - was + 1000) % 1000;
+        if (!at) { /* also the music, once in 1000 frames */
+            quiet++;
+            continue;
+        }
+        if (quiet > 1) starts++, torn += step <= 2;
+        else torn += step != (int)quiet + 1;
+        was = at;
+        quiet = 0;
+    }
+    good = n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48 && starts == 2 * ROUNDS && !torn;
+    if (!good && last) printf("%u frames in %u ms, music began %u times and is torn %u times\n", (unsigned)n, (unsigned)ms, (unsigned)starts, (unsigned)torn);
     CHECK(!aaud_close(s) && !fake_open());
     free(x);
     return good;

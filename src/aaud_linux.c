@@ -62,6 +62,12 @@ typedef struct alsa {
     error_handler (*set_local)(error_handler); /* may be missing */
 } alsa;
 
+typedef struct span { /* of a recording, not yet read: it came without a pause */
+    sframes frames;
+    uint64_t first; /* the time of its first frame */
+} span;
+#define SPANS 64
+
 typedef struct card {
     alsa a;
     aaud__thread thread;
@@ -72,8 +78,10 @@ typedef struct card {
     uint32_t left, left_at; /* rendered and not yet taken */
     int started;
     aaud__gap gap;
-    sframes room, waiting; /* its buffer; what a recording had in it after the last look */
-    uint64_t until, looked; /* when the last of that came; the last look */
+    sframes room, waiting; /* its buffer; the frames of all spans */
+    span wait[SPANS];
+    int spans;
+    uint64_t until, looked; /* when the last frame came; the last look */
 } card;
 
 /* ALSA writes to stderr what it does not like; a library has no business there */
@@ -298,34 +306,50 @@ static sframes play_on(aaud_stream *s, card *k, sframes room) {
     return 0;
 }
 
-/* A read may give less than there is: the timeline of a loopback goes on by what was read. What waits for the next look gets
- * no younger by it, and what has come since then follows it as soon as it can: this thread may be late. */
+/* A read may give less than there is, so what waits is known by its spans: a pause stays between the frames that it was
+ * between. What is new follows the last that came, for this thread may be late, unless the last look would have seen it
+ * then: that was a pause, and the new has come now. */
+static void arrive(card *k, sframes there, uint64_t now, uint32_t rate) {
+    sframes fresh;
+    int apart;
+    if (there > k->room) there = k->room; /* the card is mistaken */
+    if (there < k->waiting) k->waiting = k->spans = 0; /* it began anew */
+    fresh = there - k->waiting;
+    if (fresh) {
+        uint64_t length = aaud__scale((uint64_t)fresh, 1000000000u, rate);
+        k->until += length;
+        apart = k->until < k->looked;
+        if (apart) k->until = k->looked - k->until > k->gap.hold_ns / 2 ? now : k->looked;
+        if (k->until > now) k->until = now;
+        if (!k->spans || (apart && k->spans < SPANS)) {
+            k->wait[k->spans].frames = 0;
+            k->wait[k->spans++].first = k->until - length; /* also before 0: aaud__gap knows */
+        }
+        k->wait[k->spans - 1].frames += fresh;
+        k->waiting = there;
+    }
+    k->looked = now;
+}
+
 static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
     int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE), some = 0;
     uint32_t rate = s->br.dev_rate;
-    uint64_t first;
-    sframes fresh;
-    if (there > k->room) there = k->room; /* the card is mistaken */
-    fresh = there - k->waiting;
-    if (fresh) {
-        k->until += aaud__scale((uint64_t)fresh, 1000000000u, rate);
-        if (k->until < k->looked) k->until = k->looked;
-        if (!k->waiting || fresh < 0 || k->until > now) k->until = now;
-    }
-    k->looked = now;
-    first = k->until - aaud__scale((uint64_t)there, 1000000000u, rate); /* also before 0: aaud__gap knows */
-    while (there > 0) {
-        sframes n = k->a.pcm_readi(k->pcm, k->block, there < (sframes)k->chunk ? (uframes)there : k->chunk);
+    span *head = k->wait;
+    arrive(k, there, now, rate);
+    while (k->spans) {
+        sframes n = k->a.pcm_readi(k->pcm, k->block, head->frames < (sframes)k->chunk ? (uframes)head->frames : k->chunk);
         if (n == -EAGAIN || !n) break;
         if (n < 0) return n;
-        if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, first, (uint32_t)n));
+        if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, head->first, (uint32_t)n));
         aaud__capture(s, k->block, (uint32_t)n);
-        first += aaud__scale((uint64_t)n, 1000000000u, rate);
-        there -= n;
+        head->first += aaud__scale((uint64_t)n, 1000000000u, rate);
+        head->frames -= n;
+        k->waiting -= n;
+        if (!head->frames) memmove(head, head + 1, (size_t)--k->spans * sizeof *head);
         some = 1;
     }
-    k->waiting = there;
-    if (!some) aaud__quiet(s, &k->gap, now);
+    /* no silence before what waits, unless it has been there for a second: then it is none */
+    if (!some) aaud__quiet(s, &k->gap, k->spans && now - head->first < 1000000000u ? head->first : now);
     return 0;
 }
 
@@ -334,7 +358,7 @@ static int turn(aaud_stream *s, card *k) {
     const alsa *a = &k->a;
     sframes n = 0, late = 0;
     uint64_t now;
-    if (k->started) n = a->pcm_wait(k->pcm, 50);
+    if (k->started) n = a->pcm_wait(k->pcm, s->cfg.dir == AAUD_LOOPBACK ? 10 : 50); /* only who looks sees a pause */
     now = aaud__now_ns(); /* before the question: there is no silence yet for the time after it */
     if (n >= 0) n = a->pcm_avail_update(k->pcm);
     if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0, now);

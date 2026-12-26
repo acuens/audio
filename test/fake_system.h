@@ -30,7 +30,8 @@ enum {
     FAKE_EMPTY = 4,   /* no device */
     FAKE_MISSING = 5, /* no library of the system */
     FAKE_POOR = 6,    /* the system has no memory left */
-    FAKE_PIECES = 7   /* takes every format; ALSA gives what has arrived in pieces, one after each wait, slower than it comes */
+    FAKE_PIECES = 7,  /* takes every format; ALSA gives what has arrived in pieces, one after each wait, slower than it comes */
+    FAKE_STUCK = 8    /* the same, and ALSA gives nothing of it */
 };
 
 /* two outputs, "Speakers" (the default) and "Headphones", and a microphone; for ALSA the monitor of the speakers, too */

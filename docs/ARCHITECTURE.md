@@ -78,7 +78,12 @@ pauses do not pass for drift. While nothing comes at all, also while the device 
 back a little so that a late packet still finds its place. What the card drifted, and what does not come out even, goes
 into the next silence, so a thousand pauses lose nothing. At most 10 seconds are filled at once, for the audio thread has
 a device to look after; the rest follows. A time more than a day away is a mistake, or the computer slept: nothing is
-filled, and it goes on from there. ALSA gives no times: what waits in the card is as old as the look that found it.
+filled, and it goes on from there.
+
+ALSA gives no times, and a read may give less than there is. The backend looks every 10 ms, as that of WASAPI does, and
+keeps the time at which frames came until they are read. New frames follow those before them, for the thread may be late;
+when the last look would have seen them then, there was a pause, and it stays between them however late they are read. A
+pause that begins and ends while the thread is late cannot be told from one after it: its length is kept, not its place.
 
 ## Devices that go away
 

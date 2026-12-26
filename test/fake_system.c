@@ -727,11 +727,11 @@ static long pcm_avail_update(snd_pcm *p) {
 static int pcm_wait(snd_pcm *p, int ms) {
     long n;
     p->given = 0;
-    if (GET(mood) == FAKE_PIECES) aaud__sleep_ms(10);
+    if (GET(mood) >= FAKE_PIECES) aaud__sleep_ms(10), ms -= 10;
     for (;;) {
         n = pcm_avail(p);
         if (n < 0) return (int)n;
-        if (n >= (long)p->v.period || (n && GET(mood) == FAKE_PIECES)) return 1;
+        if (n >= (long)p->v.period) return 1;
         if (ms-- <= 0) return 0;
         aaud__sleep_ms(1);
     }
@@ -756,7 +756,7 @@ static long pcm_readi(snd_pcm *p, void *pcm, unsigned long frames) {
     long there = pcm_avail(p);
     if (there < 0) return there;
     if (!p->v.side_in || !frames) return -EINVAL;
-    if (!there || p->given) return -EAGAIN;
+    if (!there || p->given || GET(mood) == FAKE_STUCK) return -EAGAIN;
     if (GET(mood) == FAKE_PIECES) {
         p->given = 1;
         if (there > (long)p->v.period / 4) there = (long)p->v.period / 4;
