@@ -718,9 +718,16 @@ static long pcm_avail(snd_pcm *p) {
     }
     return p->v.side_in ? (long)(p->v.in - p->v.out) : (long)(p->v.size - (p->v.in - p->v.out));
 }
+static long lie;
+void fake_lie(uint64_t frames) { SET(lie, (long)frames); }
+static long pcm_avail_update(snd_pcm *p) {
+    long n = pcm_avail(p);
+    return n < 0 ? n : n + __atomic_exchange_n(&lie, 0, __ATOMIC_ACQ_REL);
+}
 static int pcm_wait(snd_pcm *p, int ms) {
     long n;
     p->given = 0;
+    if (GET(mood) == FAKE_PIECES) aaud__sleep_ms(10);
     for (;;) {
         n = pcm_avail(p);
         if (n < 0) return (int)n;
@@ -752,7 +759,7 @@ static long pcm_readi(snd_pcm *p, void *pcm, unsigned long frames) {
     if (!there || p->given) return -EAGAIN;
     if (GET(mood) == FAKE_PIECES) {
         p->given = 1;
-        if (there > (long)p->v.period / 10) there = (long)p->v.period / 10;
+        if (there > (long)p->v.period / 4) there = (long)p->v.period / 4;
     }
     if (frames > (unsigned long)there) frames = (unsigned long)there;
     voice_take(&p->v, pcm, (uint32_t)frames);
@@ -842,7 +849,7 @@ void *aaud_test_dlsym(void *restrict h, const char *restrict name) {
                {"snd_pcm_start", (any)pcm_start},
                {"snd_pcm_drop", (any)pcm_drop},
                {"snd_pcm_wait", (any)pcm_wait},
-               {"snd_pcm_avail_update", (any)pcm_avail},
+               {"snd_pcm_avail_update", (any)pcm_avail_update},
                {"snd_pcm_delay", (any)pcm_delay},
                {"snd_pcm_writei", (any)pcm_writei},
                {"snd_pcm_readi", (any)pcm_readi},

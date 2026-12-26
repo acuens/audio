@@ -189,15 +189,16 @@ typedef struct aaud__bridge {
 
 /* a loopback timeline without holes: silence for the time in which the system played nothing */
 typedef struct aaud__gap {
-    uint64_t end_ns; /* the time of the end of what was delivered */
+    uint64_t end_ns; /* the time of the start, and the length of all that was delivered since */
     uint64_t hold_ns; /* a packet may be this late */
     uint32_t rate;
-    int idle;     /* silence was the last that came */
-    int64_t slip; /* how far the packets are from end_ns since the last silence */
+    int idle;     /* silence was the last that came, or nothing yet */
+    int64_t slip; /* how much later than end_ns packets come, those that come soonest */
 } aaud__gap;
 
 void aaud__gap_start(aaud__gap *g, uint64_t now_ns, uint32_t rate, uint32_t hold_frames);
 uint32_t aaud__gap_idle(aaud__gap *g, uint64_t now_ns);                          /* silence that is due, no packet having come */
+uint32_t aaud__quiet(aaud_stream *s, aaud__gap *g, uint64_t now_ns);             /* the same, given to a stream that asked for it */
 uint32_t aaud__gap_packet(aaud__gap *g, uint64_t first_ns, uint32_t frames);     /* silence that belongs before this packet */
 
 struct aaud_stream {

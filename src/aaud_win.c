@@ -594,9 +594,8 @@ static HRESULT take_in(machine *m) {
         hr = m->take->v->ReleaseBuffer(m->take, n);
         if (hr < 0) return hr;
     }
-    if (fill && !some) {
-        quiet = aaud__gap_idle(&m->gap, now);
-        aaud__capture(s, 0, quiet);
+    if (!some) {
+        quiet = aaud__quiet(s, &m->gap, now);
         if (quiet) aaud__publish(s, 0, m->gap.end_ns);
     }
     return 0;
@@ -645,6 +644,7 @@ static int run(machine *m) {
         for (;;) {
             if (!aaud__recovering(s)) return AAUD_LOAD(&s->quit) ? WaitForSingleObject(m->order, INFINITE) == WAIT_OBJECT_0 : 0;
             if (WaitForSingleObject(m->order, 250) == WAIT_OBJECT_0) return 1;
+            aaud__quiet(s, &m->gap, aaud__now_ns());
             if (rig_up(m, s->id) && (!s->id[0] || rig_up(m, 0))) continue;
             begin_gap(m, m->gap.end_ns);
             if (!go(m)) break;

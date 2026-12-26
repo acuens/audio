@@ -70,11 +70,15 @@ frame. A picture that belongs to frame f is due at `monotonic_ns + (f - hw_frame
 the last sample of an `aaud_flush`, is none.
 
 **Loopback and silence.** WASAPI gives no packet while nothing plays. With `AAUD_F_LOOPBACK_SILENCE` a timeline
-(`aaud__gap`) puts silence there. Every packet has a time; when it comes later than the last one ended, by more than
-packets jitter, the difference is filled to the frame. Packets that follow each other are taken as they come, because
-the clock of the sound card is not that of the computer, and what it drifts is no hole. While nothing comes at all,
-silence follows real time, held back a little so that a late packet still finds its place. What does not come out even
-goes into the next silence, so a thousand pauses lose nothing.
+(`aaud__gap`) puts silence there. Its end moves by the frames that were delivered and by nothing else. Every packet has a
+time; when it comes later than that end, by more than packets jitter, the difference is filled to the frame. Packets that
+follow each other are taken as they come, because the clock of the sound card is not that of the computer, and what it
+drifts is no hole: the timeline remembers how far the packets have moved, by 1/256 of their length at most, so that short
+pauses do not pass for drift. While nothing comes at all, also while the device is away, silence follows real time, held
+back a little so that a late packet still finds its place. What the card drifted, and what does not come out even, goes
+into the next silence, so a thousand pauses lose nothing. At most 10 seconds are filled at once, for the audio thread has
+a device to look after; the rest follows. A time more than a day away is a mistake, or the computer slept: nothing is
+filled, and it goes on from there. ALSA gives no times: what waits in the card is as old as the look that found it.
 
 ## Devices that go away
 

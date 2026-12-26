@@ -72,6 +72,8 @@ typedef struct card {
     uint32_t left, left_at; /* rendered and not yet taken */
     int started;
     aaud__gap gap;
+    sframes room, waiting; /* its buffer; what a recording had in it after the last look */
+    uint64_t until, looked; /* when the last of that came; the last look */
 } card;
 
 /* ALSA writes to stderr what it does not like; a library has no business there */
@@ -222,6 +224,7 @@ static int open_pcm(aaud_stream *s, card *k, const char *id) {
     rc = a->pcm_set_params(k->pcm, ALSA_FMT[fmt], INTERLEAVED, channels, rate, 1, (unsigned)aaud__scale(buffer, 1000000u, rate));
     if (rc < 0) rc = negotiate(a, k->pcm, c, buffer, &fmt, &rate, &channels);
     if (rc >= 0) rc = a->pcm_get_params(k->pcm, &buffer, &period);
+    k->room = (sframes)buffer;
     rc = rc < 0 ? code(rc) : aaud__bridge_set(s, fmt, rate, channels);
     if (!rc) {
         aaud_free(k->block);
@@ -295,11 +298,22 @@ static sframes play_on(aaud_stream *s, card *k, sframes room) {
     return 0;
 }
 
-/* a read may give less than there is: the timeline of a loopback goes on by what was read */
+/* A read may give less than there is: the timeline of a loopback goes on by what was read. What waits for the next look gets
+ * no younger by it, and what has come since then follows it as soon as it can: this thread may be late. */
 static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
     int fill = s->cfg.dir == AAUD_LOOPBACK && (s->cfg.flags & AAUD_F_LOOPBACK_SILENCE), some = 0;
     uint32_t rate = s->br.dev_rate;
-    uint64_t first = now - aaud__scale((uint64_t)there, 1000000000u, rate); /* also before 0: aaud__gap knows */
+    uint64_t first;
+    sframes fresh;
+    if (there > k->room) there = k->room; /* the card is mistaken */
+    fresh = there - k->waiting;
+    if (fresh) {
+        k->until += aaud__scale((uint64_t)fresh, 1000000000u, rate);
+        if (k->until < k->looked) k->until = k->looked;
+        if (!k->waiting || fresh < 0 || k->until > now) k->until = now;
+    }
+    k->looked = now;
+    first = k->until - aaud__scale((uint64_t)there, 1000000000u, rate); /* also before 0: aaud__gap knows */
     while (there > 0) {
         sframes n = k->a.pcm_readi(k->pcm, k->block, there < (sframes)k->chunk ? (uframes)there : k->chunk);
         if (n == -EAGAIN || !n) break;
@@ -310,7 +324,8 @@ static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t now) {
         there -= n;
         some = 1;
     }
-    if (fill && !some) aaud__capture(s, 0, aaud__gap_idle(&k->gap, first));
+    k->waiting = there;
+    if (!some) aaud__quiet(s, &k->gap, now);
     return 0;
 }
 
@@ -360,6 +375,7 @@ static void linux_thread(void *arg) {
         aaud__event(s, AAUD_EVT_DISCONNECTED, code(err));
         while (aaud__recovering(s)) {
             for (i = 0; i < 25 && !AAUD_LOAD(&s->quit); i++) aaud__sleep_ms(10);
+            aaud__quiet(s, &k->gap, aaud__now_ns());
             if (AAUD_LOAD(&s->quit) || (open_card(s, k, s->id) && (!s->id[0] || open_card(s, k, "")))) continue;
             begin_gap(s, k, k->gap.end_ns);
             AAUD_STORE(&s->state, AAUD_STATE_RUNNING);

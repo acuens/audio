@@ -157,6 +157,9 @@ void aaud__ring_drop(aaud_ring *r) { AAUD_STORE(&r->tail, AAUD_LOAD(&r->head)); 
 
 #define A_DAY (INT64_C(86400) * 1000000000)
 
+/* no two times of one sound: a driver's mistake, or a computer that slept */
+static int too_far(int64_t ns) { return ns > A_DAY || ns < -A_DAY; }
+
 static uint64_t frames_ns(uint64_t frames, uint32_t rate) { return aaud__scale(frames, 1000000000u, rate); }
 
 void aaud__gap_start(aaud__gap *g, uint64_t now_ns, uint32_t rate, uint32_t hold_frames) {
@@ -164,50 +167,57 @@ void aaud__gap_start(aaud__gap *g, uint64_t now_ns, uint32_t rate, uint32_t hold
     g->hold_ns = frames_ns(hold_frames, rate);
     g->rate = rate;
     g->slip = 0;
-    g->idle = 0;
+    g->idle = 1;
 }
 
 /* Signed, for a time may come before the one that is reached, also before 0: a computer that has just started may be
- * handed a packet longer than it runs. */
+ * handed a packet longer than it runs. No more than 10 seconds: the audio thread has a device to look after, and the rest
+ * comes with the next silence. */
 static uint32_t gap_fill(aaud__gap *g, uint64_t to_ns) {
     int64_t hole = (int64_t)(to_ns - g->end_ns);
     uint64_t n;
     if (hole <= 0) return 0;
     n = aaud__scale((uint64_t)hole, g->rate, 1000000000u);
-    if (n > UINT32_MAX) n = UINT32_MAX;
+    if (n > (uint64_t)g->rate * 10) n = (uint64_t)g->rate * 10;
     g->end_ns += frames_ns(n, g->rate);
     return (uint32_t)n;
 }
 
+/* A packet may be behind end_ns by slip and jitter: before that there is no silence. */
 uint32_t aaud__gap_idle(aaud__gap *g, uint64_t now_ns) {
+    uint64_t to_ns = now_ns - g->hold_ns;
+    int64_t hole = (int64_t)(to_ns - g->end_ns);
     uint32_t n;
     if (now_ns < g->hold_ns) return 0;
-    n = gap_fill(g, now_ns - g->hold_ns);
+    if (too_far(hole)) { /* on from here */
+        g->end_ns = to_ns;
+        g->idle = 1;
+    }
+    if (!g->idle && hole <= g->slip + (int64_t)(g->hold_ns / 2)) return 0;
+    n = gap_fill(g, to_ns);
     if (n) g->idle = 1;
     return n;
 }
 
-/* Packets that follow each other are taken as they come: the clock of the sound card is not the computer's, and what it
- * drifts is no hole. After silence, or a hole wider than packets jitter, the time between is filled to the frame. What
- * does not come out even (slip) is kept and goes into the next silence: a thousand of them lose nothing. */
+/* end_ns moves by what is delivered and by nothing else, so whatever is missing or too much is known, and goes into the
+ * next silence: a thousand of them lose nothing. Packets that follow each other are taken as they come. The clock of the
+ * sound card is not the computer's, and what it drifts is no hole: slip follows it, by 1/256 of what is delivered at most.
+ * After silence, or when a packet is later than packets jitter, the time before it is filled to the frame. */
 uint32_t aaud__gap_packet(aaud__gap *g, uint64_t first_ns, uint32_t frames) {
     uint32_t fill = 0;
     uint64_t length = frames_ns(frames, g->rate);
-    int64_t off = (int64_t)(first_ns - g->end_ns), jitter = (int64_t)(g->hold_ns / 2);
-    if (off > A_DAY || off < -A_DAY) { /* that is no time: the packet follows the last one, and no sum below overflows */
+    int64_t off = (int64_t)(first_ns - g->end_ns), most = g->slip + (int64_t)(length / 256);
+    if (too_far(off)) { /* the packet follows the last one */
         first_ns = g->end_ns;
-        off = g->slip = 0;
+        off = most = g->slip = 0;
     }
-    if (g->idle || off > g->slip + jitter) {
+    if (g->idle || off > g->slip + (int64_t)(g->hold_ns / 2)) {
         fill = gap_fill(g, first_ns);
         g->slip = (int64_t)(first_ns - g->end_ns);
-        g->end_ns += length;
-    } else if (off + jitter < g->slip) {
-        g->slip = off;
-        g->end_ns += length;
     } else {
-        g->end_ns = first_ns + length - (uint64_t)g->slip;
+        g->slip = off < most ? off : most;
     }
+    g->end_ns += length;
     g->idle = 0;
     return fill;
 }
@@ -372,6 +382,15 @@ void aaud__capture(aaud_stream *s, const void *dev, uint32_t frames) {
         if (from) from += (size_t)n * b->dev_bytes;
         frames -= n;
     }
+}
+
+uint32_t aaud__quiet(aaud_stream *s, aaud__gap *g, uint64_t now_ns) {
+    uint32_t n;
+    if (s->cfg.dir != AAUD_LOOPBACK || !(s->cfg.flags & AAUD_F_LOOPBACK_SILENCE)) return 0;
+    if (s->br.dev_rate != g->rate) return 0; /* half a new device: g counts the frames of the old one */
+    n = aaud__gap_idle(g, now_ns);
+    aaud__capture(s, 0, n);
+    return n;
 }
 
 void aaud__publish(aaud_stream *s, uint64_t dev_latency, uint64_t ns) {

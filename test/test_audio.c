@@ -899,23 +899,39 @@ static void group_alloc(void) {
 
 #define SECOND 1000000000u
 
+/* what idle gives until it has no more, never more than 10 seconds at a time */
+static uint64_t gap_all(aaud__gap *g, uint64_t now) {
+    uint64_t total = 0;
+    uint32_t n;
+    while ((n = aaud__gap_idle(g, now)) != 0 && n <= g->rate * 10) total += n;
+    return n ? UINT64_MAX : total;
+}
+
 static void group_gap(void) {
     aaud__gap g;
     uint64_t now = 5 * (uint64_t)SECOND, music, total, start = now;
     static const uint64_t FAR[] = {INT64_MAX, (uint64_t)INT64_MAX + 1, INT64_MAX - (int64_t)SECOND, (uint64_t)INT64_MAX + SECOND, UINT64_MAX / 4, UINT64_MAX / 4 * 3};
-    uint32_t n, turn, wrong = 0;
+    uint32_t n, turn, step, wrong = 0;
     /* a second of nothing: frames for all but the time that a packet may be late */
     aaud__gap_start(&g, now, 48000, 960);
     for (total = 0; now < start + SECOND; now += SECOND / 100) total += aaud__gap_idle(&g, now);
     CHECK(total >= 48000 - 960 - 480 && total <= 48000 - 960);
-    /* packets every 10 ms with a jitter of 3 ms and a sound card that is 0.1 % fast: no silence between them */
-    aaud__gap_start(&g, now, 48000, 1440);
-    for (turn = 0; turn < 20000; turn++) {
-        now += 9990000;
-        wrong += aaud__gap_packet(&g, now - 10000000 + rnd() % 3000000, 480) != 0;
-        wrong += aaud__gap_idle(&g, now) != 0;
+    /* packets every 10 ms with a jitter of 3 ms and a sound card that is 0.1 % fast, or slow: no silence between them, and the
+     * next silence makes good what the card was wrong by */
+    for (step = 9990000; step <= 10010000; step += 20000) {
+        start = now;
+        aaud__gap_start(&g, now, 48000, 1440);
+        total = aaud__gap_packet(&g, now, 480) + 480;
+        for (turn = 0; turn < 20000; turn++) {
+            now += step;
+            wrong += aaud__gap_packet(&g, now + rnd() % 3000000, 480) != 0;
+            wrong += aaud__gap_idle(&g, now + 10000000) != 0;
+            total += 480;
+        }
+        now += SECOND;
+        total += gap_all(&g, now) + 1440;
+        CHECK(!wrong && total <= (now - start) / 1000 * 48 / 1000 && total + 2 > (now - start) / 1000 * 48 / 1000);
     }
-    CHECK(!wrong);
     /* a thousand pieces of music with pauses: at the end not a frame is missing, and none too many */
     start = now;
     aaud__gap_start(&g, now, 44100, 1323);
@@ -932,18 +948,31 @@ static void group_gap(void) {
         now = music;
     }
     CHECK(!wrong);
+    /* pauses that are shorter than packets jitter: together they are as long as they were */
+    start = now;
+    aaud__gap_start(&g, now, 48000, 1440);
+    for (total = 0, turn = 0; turn < 1000; turn++, now += SECOND / 1000 * 24) {
+        total += aaud__gap_packet(&g, now, 480) + 480;
+        wrong += total > (turn * 24 + 10) * 48 || total + 900 < (turn * 24 + 10) * 48;
+        wrong += aaud__gap_idle(&g, now + SECOND / 1000 * 23) != 0;
+    }
+    CHECK(!wrong && total + gap_all(&g, now + SECOND) + 1440 == 25000 * 48);
     /* time that stands still or goes back does no harm */
     CHECK(!aaud__gap_idle(&g, 0) && !aaud__gap_packet(&g, 1, 441) && !aaud__gap_packet(&g, 0, 441));
     /* a computer that runs for two seconds and gets a packet of ten: it began before 0, which is no silence */
     aaud__gap_start(&g, 2 * (uint64_t)SECOND, 8000, 320);
     CHECK(aaud__gap_idle(&g, 2050000000u) == 80 && !aaud__gap_packet(&g, (uint64_t)2055000000u - 10 * (uint64_t)SECOND, 80000));
-    /* times that cannot be fill nothing, and what follows them is in its place; a hole of two hours is one */
+    /* times that cannot be fill nothing, and what follows them is in its place; a hole of two hours is one, and comes in
+     * pieces that the audio thread has time for */
     for (turn = 0; turn < sizeof FAR / sizeof *FAR; turn++) {
         aaud__gap_start(&g, start, 48000, 960);
         CHECK(aaud__gap_idle(&g, start + SECOND) == 47040 && aaud__gap_packet(&g, start + SECOND, 480) == 960);
         for (n = 0; n < 3; n++) CHECK(!aaud__gap_packet(&g, g.end_ns + FAR[turn], 480));
-        CHECK(!aaud__gap_packet(&g, start + SECOND + SECOND / 25, 480) && aaud__gap_packet(&g, start + 7200 * (uint64_t)SECOND, 480) == 7199 * 48000u - 5 * 480);
-        CHECK(aaud__gap_idle(&g, start + 7201 * (uint64_t)SECOND) == 48000 - 480 - 960 && !aaud__gap_packet(&g, g.end_ns + FAR[turn], 480));
+        CHECK(!aaud__gap_packet(&g, start + SECOND + SECOND / 25, 480) && aaud__gap_packet(&g, start + 7200 * (uint64_t)SECOND, 480) == 480000);
+        CHECK(gap_all(&g, start + 7201 * (uint64_t)SECOND) == 7200 * 48000u - 6 * 480 - 480000 - 960 && !aaud__gap_packet(&g, g.end_ns + FAR[turn], 480));
+        /* the same without a packet, and a computer that slept for a day: from there it goes on */
+        CHECK(!aaud__gap_idle(&g, g.end_ns + FAR[turn]) && aaud__gap_idle(&g, g.end_ns + g.hold_ns + SECOND) == 48000);
+        CHECK(!aaud__gap_idle(&g, start) && !aaud__gap_idle(&g, start + 100000 * (uint64_t)SECOND) && aaud__gap_idle(&g, start + 100001 * (uint64_t)SECOND) == 48000);
     }
 }
 
@@ -1602,12 +1631,16 @@ static int loopback_once(int silence, int last) {
 
 static void test_system_loopback(int silence) { CHECK(loopback_once(silence, 0) || loopback_once(silence, 0) || loopback_once(silence, 1)); }
 
-#ifdef _WIN32
-/* a driver that gives times which cannot be: no hours of silence, and the clock does not go there */
+/* a driver that gives times which cannot be, or frames that are not there: no hours of silence, and the clock does not go
+ * there */
 static void test_system_lies(int early) {
+#ifdef _WIN32
     enum { S = 10000000 };
     static const uint64_t LIE[2][3] = {{3 * 3600 * (uint64_t)S, UINT64_MAX / 2, 0 - 3600 * (uint64_t)S},
                                        {0 - 31 * (uint64_t)S, 0 - 45 * (uint64_t)S, 0 - 80 * (uint64_t)S}}; /* before 0 */
+#else
+    static const uint64_t LIE[1][3] = {{500000000000000, INT64_MAX / 2, 1000000}};
+#endif
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     aaud_stream *s = 0;
     aaud_clock_info k;
@@ -1622,7 +1655,9 @@ static void test_system_lies(int early) {
     CHECK(!aaud_start(s));
     for (turn = 0; turn < 3; turn++) {
         fake_play_music(0);
-        aaud__sleep_ms(60);
+        aaud__sleep_ms(10);
+        fake_lie(LIE[early][turn]); /* in the silence, and with the music */
+        aaud__sleep_ms(150);
         fake_lie(LIE[early][turn]);
         fake_play_music(1);
         for (t1 = aaud__now_ns(); aaud__now_ns() - t1 < 40000000u;) { /* a clock that is wrong is so until the next packet */
@@ -1636,7 +1671,6 @@ static void test_system_lies(int early) {
     CHECK(!aaud_close(s) && !fake_open());
     fake_uptime(0);
 }
-#endif
 
 /* the speakers are pulled out: the headphones play on */
 static void test_system_lost(void) {
@@ -1726,15 +1760,15 @@ static void test_system_late(int dir) {
     CHECK(!aaud_close(s) && !fake_open());
 }
 
-/* a recording with its pauses is as long as the time that went by: also when it loses its device, and when what has piled
- * up is read in pieces */
-static void test_system_long(int mood) {
+/* A recording with its pauses is as long as the time that went by: also while its device is away. */
+static void test_system_away(void) {
     aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
     log_ l;
     uint64_t t0, ms;
     uint32_t n;
+    int i;
     memset(&l, 0, sizeof l);
-    fake_reset(mood);
+    fake_reset(FAKE_NICE);
     c.flags = AAUD_F_LOOPBACK_SILENCE | AAUD_F_AUTO_RECOVER;
     c.buffer_frames = 1 << 20;
     c.on_event = on_event;
@@ -1743,24 +1777,60 @@ static void test_system_long(int mood) {
     t0 = aaud__now_ns();
     CHECK(!aaud_start(l.s));
     aaud__sleep_ms(100);
-    if (mood == FAKE_PIECES) {
-        fake_play_music(1);
-        fake_hang(90);
-        aaud__sleep_ms(100);
-        fake_play_music(0);
-        aaud__sleep_ms(200); /* a pause that is swallowed must be longer than what a busy computer is granted below */
-    } else {
-        fake_unplug(0);
-        CHECK(soon(&l.event_count, 2));
-    }
+    fake_unplug(0);
+    fake_unplug(1);
+    CHECK(soon(&l.event_count, 1));
+    n = aaud_avail(l.s);
+    for (i = 0; i < 5000 && aaud_avail(l.s) < n + 48 * 300; i++) aaud__sleep_ms(1);
+    CHECK(i < 5000 && AAUD_LOAD(&l.event_count) == 1);
+    fake_replug(1);
+    CHECK(soon(&l.event_count, 2));
     aaud__sleep_ms(150);
     do { /* a busy computer comes a little later */
         aaud__sleep_ms(1);
         n = aaud_avail(l.s);
         ms = (aaud__now_ns() - t0) / 1000000;
-    } while (n + 48 * 120 < ms * 48 && ms < 3000);
+    } while (n + 48 * 120 < ms * 48 && ms < 8000);
     if (!CHECK(n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48)) printf("%u frames in %u ms\n", (unsigned)n, (unsigned)ms);
     CHECK(!aaud_close(l.s) && !fake_open());
+}
+
+/* What has piled up is read in pieces, and once more too late: the music comes without a hole, and the pauses are as long
+ * as they were. 1 when all is as it should be; a computer that is busy may need another try. */
+static int pieces_once(int last) {
+    enum { ROUNDS = 3, MOST = 192000 };
+    aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
+    aaud_stream *s = 0;
+    float *x = (float *)need(MOST * sizeof(float));
+    uint64_t t0, ms;
+    uint32_t n, i, starts = 0;
+    int turn, good;
+    fake_reset(FAKE_PIECES);
+    c.flags = AAUD_F_LOOPBACK_SILENCE;
+    c.channels = 1;
+    c.buffer_frames = MOST;
+    CHECK(!aaud_open(&c, &s));
+    t0 = aaud__now_ns();
+    CHECK(!aaud_start(s));
+    for (turn = 0; turn < ROUNDS; turn++) {
+        aaud__sleep_ms(100);
+        fake_play_music(1);
+        fake_hang(90);
+        aaud__sleep_ms(100);
+        fake_play_music(0);
+        aaud__sleep_ms(30);
+        fake_hang(60);
+        aaud__sleep_ms(120);
+    }
+    aaud__sleep_ms(150);
+    ms = (aaud__now_ns() - t0) / 1000000;
+    CHECK(!aaud_read(s, x, MOST, &n));
+    for (i = 2; i < n; i++) starts += x[i] != 0 && x[i - 1] == 0 && x[i - 2] == 0; /* the music itself is 0 once in 1000 frames */
+    good = n <= ms * 48 + 480 && n + 48 * 120 >= ms * 48 && starts == ROUNDS;
+    if (!good && last) printf("%u frames in %u ms, and music began %u times\n", (unsigned)n, (unsigned)ms, (unsigned)starts);
+    CHECK(!aaud_close(s) && !fake_open());
+    free(x);
+    return good;
 }
 
 static void group_system(void) {
@@ -1773,15 +1843,15 @@ static void group_system(void) {
     test_system_capture(FAKE_STUBBORN);
     test_system_loopback(0);
     test_system_loopback(1);
-#ifdef _WIN32
     test_system_lies(0);
+#ifdef _WIN32
     test_system_lies(1);
 #endif
     test_system_lost();
     test_system_late(AAUD_PLAY);
     test_system_late(AAUD_CAPTURE);
-    test_system_long(FAKE_NICE);
-    test_system_long(FAKE_PIECES);
+    test_system_away();
+    CHECK(pieces_once(0) || pieces_once(0) || pieces_once(1));
 }
 #endif
 
