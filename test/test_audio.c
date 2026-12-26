@@ -1941,7 +1941,7 @@ static int pauses_once(int mood, uint32_t rate, uint32_t period, const char *scr
             quiet++;
             continue;
         }
-        if (quiet > 1) starts++, torn += step <= 2;
+        if (quiet > 1) torn += starts++ && step <= 2;
         else torn += step != (int)quiet + 1;
         was = at;
         quiet = 0;
