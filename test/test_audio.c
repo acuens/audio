@@ -1154,6 +1154,37 @@ static void test_bridge(void) {
     free(want);
 }
 
+/* the bus counts in the device's frames, and holds all that the player's buffer does, also when the listener comes later */
+static void test_long_buffer(void) {
+    enum { MOST = 1 << 17 };
+    static const uint32_t RATE[] = {8000, 11025, 44100, 384000};
+    float *x = (float *)need(MOST * sizeof(float));
+    size_t r;
+    for (r = 0; r < sizeof RATE / sizeof *RATE; r++) {
+        aaud_cfg c = null_cfg(AAUD_PLAY);
+        aaud_stream *out = 0, *in = 0;
+        aaud_clock_info k;
+        uint32_t n = 0, got = 0;
+        c.device_id = "null:44100";
+        c.rate = RATE[r];
+        c.channels = 1;
+        c.period_frames = 20000;
+        c.buffer_frames = 40000; /* the ring has room for 65536 */
+        CHECK(!aaud_open(&c, &out));
+        c.dir = AAUD_LOOPBACK;
+        c.null_source = out;
+        c.period_frames = 480;
+        c.buffer_frames = MOST;
+        CHECK(!aaud_open(&c, &in) && !aaud_start(out) && !aaud_start(in));
+        aaud_tone_gen(x, 1, 65536, c.rate, 440.0f, 0.5f, 0);
+        CHECK(!aaud_write(out, x, 65536, &n) && n == 65536 && !aaud_flush(out));
+        CHECK(!aaud_null_pump(in, (uint32_t)aaud__scale(65536 + 1000, 44100, c.rate)) && !aaud_read(in, x, MOST, &got) && !aaud_clock(in, &k));
+        if (!CHECK(got >= 65536 && !k.xruns)) printf("%u Hz: %u frames\n", (unsigned)c.rate, (unsigned)got);
+        CHECK(!aaud_close(in) && !aaud_close(out));
+    }
+    free(x);
+}
+
 static void test_states(void) {
     aaud_cfg c = null_cfg(AAUD_PLAY);
     aaud_stream *s = 0;
@@ -1255,6 +1286,7 @@ static void group_stream(void) {
     test_open();
     test_loopback();
     test_bridge();
+    test_long_buffer();
     test_states();
     test_callbacks();
     test_disconnect();
@@ -1940,6 +1972,8 @@ static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would
                {FAKE_NICE, 48000, 0, "w88 + w50 - w15 h52 w21 + w48 a18 w150 - w250"}, /* and what tells it comes late as well */
                {FAKE_NICE, 48000, 0, "w88 + w60 - a16 w25 h30 + w150 - w250"}, /* a little late with the end, and then with the beginning */
                {FAKE_NICE, 48000, 0, "w100 + w80 - " SHORT SHORT SHORT SHORT "w200"}, /* one period, or two, without music */
+               {FAKE_STUBBORN, 44100, 220, "w88 + w37 h26 w3 - w24 + w150 - w250"}, /* periods of 5 ms: no music for one of them */
+               {FAKE_NICE, 48000, 0, "w88 + w35 m8 w16 h45 w1 - w48 + w52 m0 w98 - w250"}, /* the same, while two pieces wait in the card */
                {FAKE_STUBBORN, 44100, 441, "w67 " SHORT SHORT SHORT SHORT SHORT SHORT SHORT SHORT "w160"}};
 #undef ROUND
 #undef SHORT

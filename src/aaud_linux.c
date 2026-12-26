@@ -315,7 +315,7 @@ static uint64_t frames_ns(const card *k, sframes n) { return aaud__scale((uint64
  * a packet of WASAPI is: a pause stays between the frames that it was between, however late they are read. When a look has
  * seen that nothing more came for a period, there was a pause, and the new has come now. Else it follows what came before,
  * also when it seems to be later, for this thread may be late. That is in doubt, and is not delivered, until the next look
- * with news: when the music goes on at once, the late one was its beginning. Cards may be late, too, by 1/4 of a period. */
+ * with news: when the music goes on at once, the late one was its beginning. A period without news: it was the end. */
 static void arrive(card *k, sframes there, uint64_t now) {
     sframes fresh;
     if (there > k->room) there = k->room; /* the card is mistaken */
@@ -345,6 +345,8 @@ static void arrive(card *k, sframes there, uint64_t now) {
         }
         k->wait[k->spans - 1].frames += fresh;
         k->waiting = there;
+    } else if (now >= k->seen + k->period) {
+        k->doubt = 0;
     }
     k->looked = now;
 }
@@ -363,8 +365,8 @@ static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t asked, u
             k->waiting -= n;
         }
         if (k->doubt && k->spans == 1) {
-            if (fill && now < k->seen + k->period + k->period / 4) break;
-            k->doubt = 0; /* no music after it */
+            if (fill) break;
+            k->doubt = 0;
         }
         if (!k->left) break;
         if (fill) aaud__capture(s, 0, aaud__gap_packet(&k->gap, head->first, k->left));
@@ -387,7 +389,9 @@ static int turn(aaud_stream *s, card *k) {
     const alsa *a = &k->a;
     sframes n = 0, late = 0;
     uint64_t asked;
-    if (k->started) n = a->pcm_wait(k->pcm, s->cfg.dir == AAUD_LOOPBACK ? 10 : 50); /* only who looks sees a pause */
+    int ms = s->cfg.dir == AAUD_LOOPBACK ? 10 : 50; /* only who looks sees a pause */
+    if (k->doubt && k->seen + k->period < k->looked + 10000000u) ms = (int)((k->seen + k->period - k->looked) / 1000000u) + 1;
+    if (k->started) n = a->pcm_wait(k->pcm, ms);
     asked = aaud__now_ns();
     if (n >= 0) n = a->pcm_avail_update(k->pcm);
     if (n >= 0) n = s->cfg.dir == AAUD_PLAY ? play_on(s, k, n) : take_in(s, k, k->started ? n : 0, asked, aaud__now_ns());

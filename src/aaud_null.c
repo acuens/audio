@@ -62,7 +62,7 @@ static int null_devices(int dir, aaud_device_info *out, size_t cap, size_t *coun
 static int null_listen(aaud_stream *s, device *d) {
     aaud_stream *from = s->cfg.null_source;
     int nobody = FREE;
-    uint32_t room;
+    uint64_t room;
     bus *b;
     if (from->cfg.backend != AAUD_BACKEND_NULL || from->cfg.dir != AAUD_PLAY) return AAUD_ERR_ARG;
     b = ((device *)from->be)->line;
@@ -70,8 +70,11 @@ static int null_listen(aaud_stream *s, device *d) {
     AAUD_ADD(&b->refs, 1);
     d->line = b;
     if (b->ring) return AAUD_OK;
-    room = b->rate > from->cfg.buffer_frames ? b->rate : from->cfg.buffer_frames; /* a second or more */
-    return aaud_ring_create(room, aaud_fmt_bytes(b->fmt) * b->channels, &b->ring);
+    /* a second or more, and all that a flush gives: what is written, and the period that ends it */
+    room = aaud__scale((uint64_t)aaud_ring_capacity(from->ring) + from->cfg.buffer_frames, b->rate, from->cfg.rate);
+    if (room < b->rate) room = b->rate;
+    if (room > AAUD_MAX_RING_FRAMES) room = AAUD_MAX_RING_FRAMES;
+    return aaud_ring_create((uint32_t)room, aaud_fmt_bytes(b->fmt) * b->channels, &b->ring);
 }
 
 static int null_open(aaud_stream *s) {
