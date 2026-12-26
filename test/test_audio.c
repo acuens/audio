@@ -1871,6 +1871,9 @@ static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would
     } ALL[] = {{FAKE_PIECES, 48000, 0, ROUND ROUND ROUND "w250"},
                {FAKE_PIECES, 48000, 0, "w100 + w50 - w50 + h55 w75 - w280"}, /* late, while the music before the pause still waits */
                {FAKE_NICE, 48000, 0, "w100 + w55 - w55 + a65 w100 - w200"}, /* two periods or more come while ALSA answers */
+               {FAKE_NICE, 48000, 0, "w88 + w50 - w27 a75 w50 + w27 - w200"}, /* a long answer that there is nothing, until the next is there */
+               {FAKE_NICE, 48000, 0, "w88 + w50 - w17 m8 h75 w38 + w65 m0 w80 - w250"}, /* late after a pause, of which it knows nothing yet: */
+               {FAKE_PIECES, 48000, 0, "w88 + w30 - w30 + h55 w75 - w280"}, /* with no music left to read, and with the last of it */
                {FAKE_NICE, 48000, 0, "w100 + w80 - " SHORT SHORT SHORT SHORT "w200"}, /* one period, or two, without music */
                {FAKE_STUBBORN, 44100, 441, "w67 " SHORT SHORT SHORT SHORT SHORT SHORT SHORT SHORT "w160"}};
 #undef ROUND
