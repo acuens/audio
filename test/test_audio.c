@@ -1345,6 +1345,64 @@ static void test_live_silence(void) {
     CHECK(!aaud_close(s));
 }
 
+/* how often music begins, after 20 ms of silence or more */
+static int pieces_in(const float *x, uint32_t n, uint32_t rate) {
+    uint32_t i, quiet = rate;
+    int pieces = 0;
+    for (i = 0; i < n; i++) {
+        if (x[i] > 0.002f || x[i] < -0.002f) {
+            pieces += quiet >= rate / 50;
+            quiet = 0;
+        } else {
+            quiet++;
+        }
+    }
+    return pieces;
+}
+
+/* A device with a rate of its own: a period is as long there as in the stream, and a long one hides no pause. A computer that
+ * is busy may need another try. */
+static void test_live_other_rate(void) {
+    enum { PERIOD = 15360, TENTH = 38400, MOST = 524288 };
+    aaud_cfg c = null_cfg(AAUD_CAPTURE);
+    aaud_stream *in = 0, *out = 0;
+    float *x = (float *)need(MOST * sizeof(float));
+    double phase = 0;
+    uint32_t n;
+    int turn, part, pieces = 0;
+    c.flags = 0;
+    c.device_id = "null:44100";
+    c.rate = 384000;
+    c.channels = 1;
+    c.period_frames = PERIOD;
+    c.buffer_frames = MOST;
+    for (turn = 0, n = MOST; turn < 3 && n > 3 * PERIOD; turn++) {
+        CHECK(!aaud_open(&c, &in) && !aaud_start(in));
+        for (part = 0; part < 5000 && !(n = aaud_avail(in)); part++) aaud__sleep_ms(1);
+        CHECK(!aaud_close(in));
+    }
+    CHECK(n && n <= 3 * PERIOD);
+    for (turn = 0; turn < 3 && pieces != 2; turn++) {
+        c.dir = AAUD_PLAY;
+        c.flags = 0;
+        c.null_source = 0;
+        CHECK(!aaud_open(&c, &out));
+        c.dir = AAUD_LOOPBACK;
+        c.flags = AAUD_F_LOOPBACK_SILENCE;
+        c.null_source = out;
+        CHECK(!aaud_open(&c, &in) && !aaud_start(in));
+        for (part = 0; part < 2; part++) {
+            aaud_tone_gen(x, 1, TENTH, c.rate, 440.0f, 0.4f, &phase);
+            CHECK(!aaud_write(out, x, TENTH, &n) && n == TENTH && !aaud_start(out) && !aaud_flush(out) && !aaud_stop(out));
+            aaud__sleep_ms(200);
+        }
+        CHECK(!aaud_read(in, x, MOST, &n) && !aaud_close(in) && !aaud_close(out));
+        pieces = pieces_in(x, n, c.rate);
+    }
+    CHECK(pieces == 2);
+    free(x);
+}
+
 static void test_live_events(int recover) {
     aaud_cfg c = null_cfg(AAUD_PLAY);
     log_ l;
@@ -1460,6 +1518,7 @@ static void group_live(void) {
     int id[6], i;
     test_live_play();
     test_live_silence();
+    test_live_other_rate();
     test_live_events(0);
     test_live_events(1);
     test_live_rivals(AAUD_PLAY);
@@ -1878,6 +1937,8 @@ static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would
                {FAKE_NICE, 48000, 0, "w88 + w50 - w17 h151 w25 + w170 - w250"}, /* the card is full */
                {FAKE_NICE, 48000, 0, "w100 + w48 - w17 h55 w20 + w56 l240 w100 - w250"}, /* what comes next comes in two parts */
                {FAKE_NICE, 48000, 0, "w88 + w41 h58 w9 - w54 h48 w5 + w75 - w250"}, /* late twice: with the end, and with the next beginning */
+               {FAKE_NICE, 48000, 0, "w88 + w50 - w15 h52 w21 + w48 a18 w150 - w250"}, /* and what tells it comes late as well */
+               {FAKE_NICE, 48000, 0, "w88 + w60 - a16 w25 h30 + w150 - w250"}, /* a little late with the end, and then with the beginning */
                {FAKE_NICE, 48000, 0, "w100 + w80 - " SHORT SHORT SHORT SHORT "w200"}, /* one period, or two, without music */
                {FAKE_STUBBORN, 44100, 441, "w67 " SHORT SHORT SHORT SHORT SHORT SHORT SHORT SHORT "w160"}};
 #undef ROUND
@@ -1888,6 +1949,34 @@ static void test_system_pauses(void) { /* none of 125 or 250 ms: the music would
         for (turn = good = 0; turn < 3 && !good; turn++) good = pauses_once(ALL[i].mood, ALL[i].rate, ALL[i].period, ALL[i].script, turn == 2);
         CHECK(good);
     }
+}
+
+/* the mixer has a rate of its own, and gives what it has in its own time: a long period of the stream hides no pause */
+static void test_system_other_rate(void) {
+    enum { MOST = 524288 };
+    aaud_cfg c = auto_cfg(AAUD_LOOPBACK);
+    aaud_stream *s = 0;
+    float *x = (float *)need(MOST * sizeof(float));
+    uint32_t n;
+    int turn, part, pieces = 0;
+    c.flags = AAUD_F_LOOPBACK_SILENCE;
+    c.rate = 384000;
+    c.channels = 1;
+    c.period_frames = 15360;
+    c.buffer_frames = MOST;
+    for (turn = 0; turn < 3 && pieces != 2; turn++) {
+        fake_reset(FAKE_STUBBORN);
+        CHECK(!aaud_open(&c, &s) && !aaud_start(s));
+        aaud__sleep_ms(80);
+        for (part = 0; part < 4; part++) {
+            fake_play_music(part % 2 == 0);
+            aaud__sleep_ms(part % 2 ? 200 : 100);
+        }
+        CHECK(!aaud_read(s, x, MOST, &n) && !aaud_close(s) && !fake_open());
+        pieces = pieces_in(x, n, c.rate);
+    }
+    CHECK(pieces == 2);
+    free(x);
 }
 
 static void group_system(void) {
@@ -1909,6 +1998,7 @@ static void group_system(void) {
     test_system_late(AAUD_CAPTURE);
     test_system_away();
     test_system_pauses();
+    test_system_other_rate();
 }
 #endif
 

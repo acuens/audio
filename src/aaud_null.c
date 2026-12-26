@@ -90,7 +90,7 @@ static int null_open(aaud_stream *s) {
         d->line->fmt = fmt;
         d->line->rate = rate;
         d->line->channels = channels;
-        d->line->period = s->cfg.period_frames;
+        d->line->period = (uint32_t)aaud__scale(s->cfg.period_frames, rate, s->cfg.rate);
     } else if (s->cfg.null_source) {
         rc = null_listen(s, d);
         if (rc) return rc;
@@ -186,9 +186,9 @@ static void listen_live(aaud_stream *s, device *d) {
 static void null_thread(void *arg) {
     aaud_stream *s = (aaud_stream *)arg;
     device *d = (device *)s->be;
-    uint32_t period = s->cfg.period_frames, rate = d->rate, i;
+    uint32_t rate = d->rate, period = (uint32_t)aaud__scale(s->cfg.period_frames, rate, s->cfg.rate), i;
     uint64_t start = aaud__now_ns(), done = 0;
-    uint32_t hold = 2 * (d->line && d->line->period > period ? d->line->period : period);
+    uint32_t hold = d->line ? 2 * d->line->period : 0; /* the player gives a period at once */
     aaud__gap_start(&d->gap, start, rate, hold < rate / 50 ? rate / 50 : hold);
     while (!AAUD_LOAD(&s->quit)) {
         if (AAUD_SWAP(&d->pull, 0)) {

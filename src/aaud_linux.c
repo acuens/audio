@@ -327,17 +327,17 @@ static void arrive(card *k, sframes there, uint64_t now) {
     fresh = there - k->waiting;
     if (fresh) {
         uint64_t length = frames_ns(k, fresh);
-        if (k->doubt && now <= k->seen + (length > k->period ? length : k->period) + k->period / 4) {
+        if (k->doubt && now < k->seen + length + k->period) { /* no period is missing between the two */
             span *last = k->wait + k->spans - 1;
-            k->until = now;
-            last->first = now - length - frames_ns(k, last->frames);
-        } else if (k->seen + (length < k->period ? length : k->period) <= k->looked) {
-            k->until = now;
+            uint64_t end = now < k->seen + length ? now - length : k->seen;
+            last->first = end - frames_ns(k, last->frames);
+            k->until = end + length;
+            k->doubt = 0;
         } else {
             k->until += length + length / 256; /* the card may be slow */
-            if (k->until > now) k->until = now;
+            if (k->until > now || k->seen + (length < k->period ? length : k->period) <= k->looked) k->until = now;
+            k->doubt = now > k->until + k->gap.hold_ns / 8 * 3; /* as aaud__gap has it */
         }
-        k->doubt = k->until < now && now > k->seen + length + k->gap.hold_ns / 8 * 3; /* as aaud__gap has it */
         k->seen = now;
         if (k->spans < SPANS) {
             k->wait[k->spans].frames = 0;
@@ -363,7 +363,7 @@ static sframes take_in(aaud_stream *s, card *k, sframes there, uint64_t asked, u
             k->waiting -= n;
         }
         if (k->doubt && k->spans == 1) {
-            if (fill && asked < k->seen + k->period + k->period / 4) break;
+            if (fill && now < k->seen + k->period + k->period / 4) break;
             k->doubt = 0; /* no music after it */
         }
         if (!k->left) break;
@@ -408,8 +408,7 @@ static int turn(aaud_stream *s, card *k) {
 }
 
 static void begin_gap(aaud_stream *s, card *k, uint64_t from) {
-    uint32_t rate = s->br.dev_rate, hold = 2 * s->cfg.period_frames;
-    if (hold > rate) hold = rate;
+    uint32_t rate = s->br.dev_rate, hold = 2 * (uint32_t)aaud__scale(k->period, rate, 1000000000u);
     aaud__gap_start(&k->gap, from, rate, hold < rate / 20 ? rate / 20 : hold);
     k->waiting = k->spans = k->doubt = 0;
     k->until = k->seen = k->looked = 0;

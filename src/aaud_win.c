@@ -612,9 +612,8 @@ static int go(machine *m) {
 
 /* the timeline of a loopback begins here, and goes on over a change of the device */
 static void begin_gap(machine *m, uint64_t from) {
-    uint32_t rate = m->s->br.dev_rate, hold = 2 * m->s->cfg.period_frames;
-    if (hold > rate) hold = rate;
-    aaud__gap_start(&m->gap, from, rate, hold < rate * 3 / 100 ? rate * 3 / 100 : hold);
+    uint32_t rate = m->s->br.dev_rate;
+    aaud__gap_start(&m->gap, from, rate, rate * 3 / 100); /* a packet is 10 ms, whatever the stream's period is */
 }
 
 /* sound on; a device that does not want to is closed */

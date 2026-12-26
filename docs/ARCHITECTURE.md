@@ -78,7 +78,7 @@ pauses do not pass for drift. While nothing comes at all, also while the device 
 back a little so that a late packet still finds its place. What the card drifted, and what does not come out even, goes
 into the next silence, so a thousand pauses lose nothing. At most 10 seconds are filled at once, for the audio thread has
 a device to look after; the rest follows. A time more than a day away is a mistake, or the computer slept: nothing is
-filled, and it goes on from there.
+filled, and it goes on from there. How much is held back follows the packets of the device, not the periods of the stream.
 
 ALSA gives no times, and a read may give less than there is. The backend looks every 10 ms, as that of WASAPI does, and
 what it finds new gets a time, which it keeps until it is delivered. When the last look would have seen it but for a
